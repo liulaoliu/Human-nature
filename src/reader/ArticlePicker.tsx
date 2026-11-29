@@ -38,11 +38,58 @@ export default function ArticlePicker({
   /** 最近打开：独立分组，不改下面的目录顺序。 */
   const recentRefs = useRecentArticles(currentValue)
   const rootRef = useRef<HTMLDivElement | null>(null)
+  const popRef = useRef<HTMLDivElement | null>(null)
 
   const close = () => {
     setOpen(false)
     setQuery('')
   }
+
+  /**
+   * 打开下拉时先把当前文章所在分组展开：分组收起来的话，列表里根本没有
+   * 那一行可定位，自动滚动就落空了。
+   */
+  const revealCurrent = () => {
+    setClosed((prev) => {
+      let next = prev
+      const expand = (key: string) => {
+        if (!next.has(key)) return
+        if (next === prev) next = new Set(prev)
+        next.delete(key)
+      }
+      if (currentValue.startsWith('b:')) expand('builtin')
+      if (currentValue.startsWith('s:')) {
+        const id = currentValue.slice(2)
+        expand('saved')
+        const group = savedGroups.find(([, list]) => list.some((a) => a.id === id))
+        if (group) expand(`book:${group[0]}`)
+      }
+      return next
+    })
+  }
+
+  const toggleOpen = () => {
+    if (open) {
+      close()
+      return
+    }
+    revealCurrent()
+    setOpen(true)
+  }
+
+  /**
+   * 打开后把当前选中的文章滚到可视区中间。列表很长（内置 + 多本书），
+   * 默认停在顶部会看不到自己。「最近打开」里有同一篇，但定位以目录里的
+   * 那一行为准——最近分组只是快捷入口。
+   */
+  useEffect(() => {
+    if (!open) return
+    const pop = popRef.current
+    const item =
+      pop?.querySelector<HTMLElement>('.picker-item.on:not([data-recent])') ??
+      pop?.querySelector<HTMLElement>('.picker-item.on')
+    item?.scrollIntoView?.({ block: 'center' })
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -118,7 +165,7 @@ export default function ArticlePicker({
     <div className="picker" ref={rootRef}>
       <button
         className={'picker-btn' + (open ? ' open' : '')}
-        onClick={() => (open ? close() : setOpen(true))}
+        onClick={toggleOpen}
         title="选择文章"
         aria-expanded={open}
       >
@@ -127,7 +174,7 @@ export default function ArticlePicker({
       </button>
 
       {open && (
-        <div className="picker-pop" role="listbox">
+        <div className="picker-pop" role="listbox" ref={popRef}>
           <div className="picker-search">
             <input
               type="search"
@@ -156,6 +203,7 @@ export default function ArticlePicker({
               {recentItems.map((item) => (
                 <button
                   key={item.ref}
+                  data-recent="1"
                   className={
                     'picker-item' + (currentValue === item.ref ? ' on' : '') + (readOf(item.id) ? ' read' : '')
                   }

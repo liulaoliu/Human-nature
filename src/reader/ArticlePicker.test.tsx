@@ -1,17 +1,29 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ArticlePicker from './ArticlePicker'
+import type { ArticleBook } from '../core/matchArticle'
 import type { SavedArticle } from '../core/ports'
 import { clearRecentArticlesMemory } from '../state/recentArticles'
 import { installFakeStorage } from './testStorage'
 
 let restoreStorage: () => void = () => {}
+let scrollIntoView: ReturnType<typeof vi.fn>
 beforeEach(() => {
   restoreStorage = installFakeStorage()
   clearRecentArticlesMemory()
+  scrollIntoView = vi.fn()
+  // jsdom 没有 scrollIntoView；装一个假的，断言「定位到了哪一行」
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+    configurable: true,
+    writable: true,
+    value: scrollIntoView,
+  })
 })
-afterEach(() => restoreStorage())
+afterEach(() => {
+  restoreStorage()
+  Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+})
 
 function saved(id: string, title: string): SavedArticle {
   return {
@@ -146,5 +158,62 @@ describe('ArticlePicker：标题搜索', () => {
 
     expect(screen.getByText('2026-10-01 · 改 2026-10-24')).toBeTruthy()
     expect(screen.getByText('2026-10-01')).toBeTruthy()
+  })
+})
+
+const pickerBook: ArticleBook = {
+  'Alpha builtin': { title: 'Alpha builtin', words: 10, text: 'Alpha builtin text.' },
+  'Beta builtin': { title: 'Beta builtin', words: 10, text: 'Beta builtin text.' },
+}
+const pickerSaved = [saved('s1', 'Alpha saved'), saved('s2', 'Beta saved')]
+
+function openPicker(currentValue: string, book: ArticleBook = pickerBook) {
+  render(
+    <ArticlePicker
+      book={book}
+      saved={pickerSaved}
+      savedGroups={[['单篇', pickerSaved]]}
+      builtinKeys={Object.keys(book)}
+      currentValue={currentValue}
+      onPick={vi.fn()}
+    />,
+  )
+  fireEvent.click(screen.getByTitle('选择文章'))
+  return document.querySelector<HTMLElement>('.picker-pop')!
+}
+
+describe('ArticlePicker：打开时定位当前文章', () => {
+  it('定位目录里的当前行，而不是「最近打开」里的副本', () => {
+    localStorage.setItem('reader:recentArticles', JSON.stringify(['s:s2']))
+    const pop = openPicker('s:s2')
+
+    const rows = within(pop).getAllByRole('button', { name: /^Beta saved/ })
+    expect(rows).toHaveLength(2)
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(scrollIntoView.mock.instances[0]).toBe(rows[1])
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center' })
+  })
+
+  it('当前文章的分组收起了，打开时先展开再定位', () => {
+    openPicker('b:Beta builtin')
+    // 收起「内置」：最近打开里还剩一份，目录里那行消失
+    fireEvent.click(screen.getByRole('button', { name: /内置（2）/ }))
+    expect(
+      within(document.querySelector<HTMLElement>('.picker-pop')!).getAllByRole('button', { name: 'Beta builtin' }),
+    ).toHaveLength(1)
+
+    // 关掉再打开：自动展开当前文章所在分组
+    fireEvent.click(screen.getByTitle('选择文章'))
+    fireEvent.click(screen.getByTitle('选择文章'))
+
+    const pop = document.querySelector<HTMLElement>('.picker-pop')!
+    const rows = within(pop).getAllByRole('button', { name: 'Beta builtin' })
+    expect(rows).toHaveLength(2)
+    expect(scrollIntoView.mock.instances.at(-1)).toBe(rows[1])
+  })
+
+  it('没有当前文章时不滚动', () => {
+    openPicker('')
+    expect(scrollIntoView).not.toHaveBeenCalled()
   })
 })
