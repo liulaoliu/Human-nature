@@ -1,4 +1,4 @@
-import { beforeAll, describe, it, expect } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import { findArticle, type ArticleBook } from './matchArticle'
 
 /**
@@ -11,22 +11,18 @@ import { findArticle, type ArticleBook } from './matchArticle'
  * 所以用 import.meta.glob 探测：没有就整组跳过，不能因为缺数据让测试红。
  * 自己跑过 tools/extract-articles.py 之后，这组才会真的执行。
  *
- * 注意这里**不能用顶层 await** 拿数据：vitest 里那个 await 不保证先落地，
- * `lib` 会是个 Promise（truthy），skipIf 判不出来，测试反而会红。
- * 所以用同步的 glob 结果判断，数据留到 beforeAll 再加载。
+ * 空库（`{}`，内置原文被有意清掉）和缺文件一样跳过：这不是数据坏了，
+ * 而是用户选择不装内置原文；有内容时下面的校验一条都不能少。
  */
-const files = import.meta.glob('../../public/articles.json')
-const hasLibrary = Object.keys(files).length > 0
+const files = import.meta.glob('../../public/articles.json', { eager: true }) as Record<
+  string,
+  { default?: ArticleBook } & ArticleBook
+>
+const loaded = Object.values(files)[0]
+const book: ArticleBook = loaded?.default ?? loaded ?? {}
+const hasLibrary = Object.keys(book).length > 0
 
 describe.skipIf(!hasLibrary)('原文库（真实数据）', () => {
-  let book: ArticleBook
-
-  beforeAll(async () => {
-    const load = Object.values(files)[0]!
-    const mod = (await load()) as { default?: ArticleBook } & ArticleBook
-    book = mod.default ?? mod
-  })
-
   it('库非空，且每条都有正文和词数', () => {
     const keys = Object.keys(book)
     expect(keys.length).toBeGreaterThan(0)
@@ -64,7 +60,7 @@ describe.skipIf(!hasLibrary)('原文库（真实数据）', () => {
   })
 })
 
-describe.skipIf(hasLibrary)('原文库缺失（刚 clone 下来还没跑抽取脚本）', () => {
+describe.skipIf(hasLibrary)('原文库缺失或为空（刚 clone 下来 / 有意清空内置库）', () => {
   it('这组测试被跳过，不算失败', () => {
     expect(hasLibrary).toBe(false)
     // 想跑真实数据：py tools/extract-articles.py ... 生成 public/articles.json
