@@ -215,6 +215,29 @@
   color: var(--accent-2);
   margin: 4px 0;
 }
+/* 组末拼写：进度数字 + 细进度条（第几个 / 共几个一眼可见） */
+.spelling-round .spelling-count {
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.spelling-round .spelling-count b { color: var(--accent); font-size: 15px; }
+.spelling-round .spelling-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--panel-3);
+  overflow: hidden;
+  margin: -2px 0 12px;
+}
+.spelling-round .spelling-progress > div {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent-2), var(--accent));
+  transition: width 0.2s var(--ease);
+}
 .drill .study-result.bad { margin-top: 4px; }
 .study-done { text-align: center; padding: 40px 0; }
 

@@ -39,6 +39,9 @@ export default function StudySpellingRound({
 
   /** 原文只在「还没有开始重新输入」时显示：一打字就消失，逼你凭记忆打完。 */
   const showAnswer = !!miss && draft.trim() === ''
+  /** 进度数字：拼错重打时 index 不动，进度也停在同一词（判定已定，不算往前走）。 */
+  const position = Math.min(index + 1, total)
+  const remaining = Math.max(0, total - position)
   const submit = () => {
     onCheck(draft)
     // 不论对错都清空：对 → 下一词从空开始；错 → 原文重新显示，按提示再打一遍。
@@ -49,9 +52,20 @@ export default function StudySpellingRound({
     <div className="study-card spelling-round">
       <div className="drill-head">
         <b>⌨ 组末拼写</b>
-        <span className="muted">
-          {index + 1}/{total} · 本组全部过一遍，认识且拼对才算记住
+        <span className="spelling-count" aria-label={`组末拼写进度：第 ${position} 个，共 ${total} 个`}>
+          第 <b>{position}</b> / {total} 个{remaining > 0 ? ` · 还剩 ${remaining} 个` : ' · 最后一个'}
         </span>
+        <span className="muted">本组全部过一遍，认识且拼对才算记住</span>
+      </div>
+      <div
+        className="spelling-progress"
+        role="progressbar"
+        aria-label="组末拼写进度"
+        aria-valuemin={1}
+        aria-valuemax={total}
+        aria-valuenow={position}
+      >
+        <div style={{ width: `${total > 0 ? (position / total) * 100 : 0}%` }} />
       </div>
       <div className="study-prompt">
         <div className="study-meaning">
