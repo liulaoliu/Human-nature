@@ -875,6 +875,17 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     解析器原来只按 `|` / `;` 切分，不校验词形；加载迁移又对「结构看起来正常」的条目原样保留。
     现在统一走 `core/vocabConfusables.ts` 的 `cleanConfusableWord` / `sanitizeConfusables`：
     含中文说明时取最后一个英文 token，复读只剩原词则丢弃，限长 32 并去重；
+    释义同样走 `cleanGloss`（词典条目常带 `\` 转义 / 多余空白）；
     `parseConfusables`、`applyConfusables`、`migrateLibrary` 三个入口都要过它。
     注意：词典生成的拼写近邻（ran / runs）默认**不按 lemma 过滤**，否则会改掉既有「一键混淆」行为；
     只有 AI 写入和加载清洗才按 lemma 丢弃原词自身。
+
+79. **语言点的「词组 / 习语」栏会被 AI 塞进整段中文说明**（2026-12-01）。本地词库有一条
+    `kind: phrase` 的词条，`word` 是 200+ 字中文讲解（“因为 such left-leaning cities as Portland
+    是名词短语……”），旧规则却按 `normalizeWord` 抽出的英文片段做了 lemma，占住一个假词组键。
+    现在 `core/langPoints.ts` 用 `isExplanationText` 统一判断：先拆「英文 — 中文」，只看词形部分，
+    CJK ≥ 8 或带 `。！？；` 的词组 / 习语按「用法笔记」收（整条文本做键，不拆释义）；
+    短模式（`a further + 数量`、`despite + 名词`）与「长中文释义的正常词组」仍算词组。
+    `languagePointsOf`、`langPointKeyAndKind` 与加载迁移
+    `repairLanguageKinds` 共用这一条口径；迁移会同时修 `lemma` / `id` / `langPointId`，
+    并按篇条目跟着改名。

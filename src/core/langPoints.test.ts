@@ -241,6 +241,43 @@ describe('语言点收进词库（自动收藏：upsertLanguagePoints）', () =>
     expect(repairLanguageKinds(out)).toBe(out) // 幂等
   })
 
+  it('repairLanguageKinds：旧「词组」里其实是整段中文说明 → 修成用法，按篇条目跟着改名', () => {
+    const note = '因为 such left-leaning cities as Portland 是名词短语，不能直接表示“在这些城市里”。要加 in 作为地点状语。'
+    const oldLemma = 'because such left-leaning cities as portland in'
+    const lib = {
+      ...createLibrary(),
+      items: [
+        vocabItem({
+          id: `vocab:${oldLemma}`,
+          word: note,
+          lemma: oldLemma,
+          kind: 'phrase',
+          langPointId: `phrase|A|s1|${textKey(note)}`,
+          status: 'queried',
+        }),
+      ],
+      articleEntries: [
+        {
+          articleId: 'A',
+          lemma: oldLemma,
+          origin: 'auto' as const,
+          addedAt: NOW.toISOString(),
+          sentenceId: 's1',
+          sentenceText: 'Political power resides where most people live.',
+        },
+      ],
+    }
+    const out = repairLanguageKinds(lib)
+    const fixed = out.items[0]
+    const key = textKey(note)
+    expect(fixed.kind).toBe('usage')
+    expect(fixed.id).toBe(`vocab:${key}`)
+    expect(fixed.lemma).toBe(key)
+    expect(fixed.langPointId).toBe(`usage|A|s1|${key}`)
+    expect(out.articleEntries?.[0].lemma).toBe(key) // 按篇条目跟着改名
+    expect(repairLanguageKinds(out)).toBe(out) // 幂等
+  })
+
   it('类型过滤：filterByKind；词组可背、用法笔记不背', () => {    const lib = upsertLanguagePoints(
       createLibrary(),
       [
@@ -291,6 +328,32 @@ describe('languagePointsOf（从句子语言点抽条目）', () => {
     const legacy: Sentence = { ...sentence('s2', 'Old.', []), language: { phrases: ['run out'] } }
     expect(languagePointsOf([legacy], { articleId: 'A' }).map((p) => p.word)).toEqual(['run out'])
   })
+
+  it('词组 / 习语栏里写成整段中文说明 → 当用法笔记收；长释义的正常词组不误伤', () => {
+    const note = '因为 such left-leaning cities as Portland 是名词短语，不能直接表示“在这些城市里”。要加 in 作为地点状语。'
+    const pts = languagePointsOf(
+      [
+        sentence('s1', 'Political power resides where most people live.', [
+          { phrases: [note, 'take its toll — 造成严重损害或损失'], source: 'ai' },
+        ]),
+      ],
+      { articleId: 'A', fileName: 'A' },
+    )
+    expect(pts).toEqual([
+      {
+        kind: 'usage',
+        word: note,
+        gloss: undefined,
+        source: { articleId: 'A', fileName: 'A', sentenceId: 's1', sentenceText: 'Political power resides where most people live.' },
+      },
+      {
+        kind: 'phrase',
+        word: 'take its toll',
+        gloss: '造成严重损害或损失',
+        source: { articleId: 'A', fileName: 'A', sentenceId: 's1', sentenceText: 'Political power resides where most people live.' },
+      },
+    ])
+  })
 })
 
 describe('键 / 类型规则（langPointKeyAndKind）与分组', () => {
@@ -312,6 +375,18 @@ describe('键 / 类型规则（langPointKeyAndKind）与分组', () => {
     expect(langPointKeyAndKind({ kind: 'idiom', word: 'take its toll', source: src })).toEqual({
       key: 'take its toll',
       kind: 'idiom',
+    })
+  })
+
+  it('带中文占位符的短模式仍是词组；整段中文说明才是用法', () => {
+    expect(langPointKeyAndKind({ kind: 'phrase', word: 'a further + 数量', source: src })).toEqual({
+      key: 'a further',
+      kind: 'phrase',
+    })
+    const note = 'say of + 某人/某物 = 对……作出评价 / 说到…… / 用来形容……'
+    expect(langPointKeyAndKind({ kind: 'phrase', word: note, source: src })).toEqual({
+      key: textKey(note),
+      kind: 'usage',
     })
   })
 

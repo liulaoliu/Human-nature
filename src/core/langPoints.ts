@@ -55,12 +55,15 @@ export function languagePointsOf(
   const push = (kind: LanguagePoint['kind'], raw: string, split: boolean, source: Pick<Sentence, 'id' | 'text'>) => {
     const text = raw.trim()
     if (!text) return
+    // 先拆「英文 — 中文」，再判断词形本身是不是整段说明：
+    // `take its toll — 造成严重损害或损失` 的中文释义很长，但词形仍是词组，不能误伤。
     const { word, gloss } = split ? splitGlossText(text) : { word: text, gloss: undefined }
     if (!word.trim()) return
+    const note = (kind === 'phrase' || kind === 'idiom') && isExplanationText(word)
     out.push({
-      kind,
-      word: word.trim(),
-      gloss: gloss?.trim() || undefined,
+      kind: note ? 'usage' : kind,
+      word: note ? text : word.trim(),
+      gloss: note ? undefined : gloss?.trim() || undefined,
       source: { articleId: article.articleId, fileName, sentenceId: source.id, sentenceText: source.text },
     })
   }
@@ -88,6 +91,17 @@ export function splitGlossText(raw: string): { word: string; gloss?: string } {
 }
 
 /**
+ * 这段「词组 / 习语」其实是一段中文说明（AI 把解释写进了词形字段）。
+ *
+ * 判据只看「像不像整句」：CJK 数量多、或带中文句读。
+ * 带中文占位符的短模式（`a further + 数量`、`despite + 名词`）仍算词组，不要误伤。
+ */
+function isExplanationText(raw: string): boolean {
+  const cjk = raw.match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g)?.length ?? 0
+  return cjk >= 8 || /[。！？；]/.test(raw)
+}
+
+/**
  * 一条语言点在词库里的**键与类型**：
  *   - 用法笔记 / 没有英文的说明 → 整条文本当键，类型 `usage`（不与单词、词组撞车）；
  *   - 单个英文单词（AI 偶尔把单词写进「词组」栏）→ 当普通单词（走查词与词形归并）；
@@ -98,6 +112,10 @@ export function langPointKeyAndKind(p: LanguagePoint): { key: string; kind?: Voc
   // 单个英文单词写进「用法」栏时也是单词（AI 常这么干）：不能标 usage，
   // 否则会占住同名单词的 lemma，让那个词永远进不了「本篇生词」。
   if (isSingleEnglishWord(p.word)) return { key: lemmaOf(p.word) || textKey(p.word) }
+  // 词组栏里其实是整段中文说明 → 按用法笔记存（别让它占住一个假词组键）
+  if ((p.kind === 'phrase' || p.kind === 'idiom') && isExplanationText(p.word)) {
+    return { key: textKey(p.word), kind: 'usage' }
+  }
   const isNote = p.kind === 'usage' || !english
   if (isNote) return { key: textKey(p.word), kind: 'usage' }
   return { key: lemmaOf(p.word) || textKey(p.word), kind: p.kind }
@@ -282,9 +300,10 @@ export function upsertLanguagePoints(
  * 一次性修正（加载时跑，幂等）：早期版本把「用法笔记」的键取成了笔记里那个英文单词，
  * 于是把**真正的单词词条**误标成了「用法」（不进背单词/考试），也可能把单词标成「词组」。
  *
- * 判据分两种：
+ * 判据分三种：
  *   - 词形本身就是单个英文单词 → 一定是单词（连旧的 `langPointId` 一起清掉，
  *     否则下次收语言点又会把它改回 usage）；
+ *   - 词组 / 习语里是整段中文说明 → 改回用法笔记（AI 把解释写进了词形）；
  *   - 有 `kind` 却没有 `langPointId` → 旧数据；含中文的旧笔记改用整条文本做键。
  */
 export function repairLanguageKinds(library: VocabLibrary): VocabLibrary {
@@ -296,6 +315,26 @@ export function repairLanguageKinds(library: VocabLibrary): VocabLibrary {
     const rawKind = it.kind ?? 'word'
     if (rawKind === 'word') return it
     const english = normalizeWord(it.word)
+
+    // 词组 / 习语栏里其实是整段中文说明（AI 把解释写进了词形）→ 改回用法笔记。
+    // 旧键是整段英文归一化后的假词组，按篇条目也要跟着换名。
+    if ((rawKind === 'phrase' || rawKind === 'idiom') && isExplanationText(it.word)) {
+      const key = textKey(it.word)
+      if (!key) return it
+      changed = true
+      if (it.lemma !== key) {
+        const list = renames.get(it.lemma) ?? []
+        list.push({ key, sentenceId: it.source?.sentenceId ?? null })
+        renames.set(it.lemma, list)
+      }
+      return {
+        ...it,
+        id: `vocab:${key}`,
+        lemma: key,
+        kind: 'usage' as const,
+        langPointId: it.langPointId?.replace(/^[^|]*/, 'usage'),
+      }
+    }
 
     // 单词形态 → 不管有没有 langPointId，都改回普通单词。
     // 历史数据里「单词被标成 usage 且带着旧标记」正是 Profits overboard 里
