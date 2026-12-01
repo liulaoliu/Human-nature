@@ -281,6 +281,14 @@ describe('applyConfusables', () => {
     const lib = applyConfusables(createLibrary(), [{ word: 'zzz', confusables: [{ word: 'x' }] }], 'ai', NOW)
     expect(lib.items).toHaveLength(0)
   })
+  it('写入时清掉说明文字 / 复读；全是脏值时保留原有易混项', () => {
+    let lib = markWord(createLibrary(), { word: 'presume', articleId: 'a1' }, NOW).library
+    lib = applyConfusables(lib, [{ word: 'presume', confusables: [{ word: 'presume 之外的 presumptuous', meaning: '放肆的' }] }], 'ai', NOW)
+    expect(lib.items[0].confusables).toEqual([{ word: 'presumptuous', meaning: '放肆的' }])
+
+    const kept = applyConfusables(lib, [{ word: 'presume', confusables: [{ word: 'presume 之外的 '.repeat(20) }] }], 'ai', NOW)
+    expect(kept.items[0].confusables).toEqual([{ word: 'presumptuous', meaning: '放肆的' }])
+  })
   it('去重合并（dedupeLibrary）', () => {
     const a = item({ id: 'vocab:a', lemma: 'adapt', word: 'adapt', confusables: [{ word: 'adopt' }] })
     const b = item({ id: 'vocab:b', lemma: 'adapt', word: 'adapt', confusables: [{ word: 'adopt' }, { word: 'adept' }] })

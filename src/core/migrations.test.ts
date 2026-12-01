@@ -97,6 +97,23 @@ describe('migrateLibrary：宽容解析', () => {
     expect(out.items.find((i) => i.lemma === 'legacy')?.confusablesSource).toBeUndefined()
   })
 
+  it('易混项里的 AI 说明文字 / 复读在加载时清掉（含已当前结构的旧数据）', () => {
+    const out = migrateLibrary(
+      {
+        items: [
+          {
+            word: 'presume',
+            lemma: 'presume',
+            confusables: [{ word: 'presume 之外的 '.repeat(10) }, { word: 'presume 之外的 presumptuous', meaning: '放肆的' }],
+            confusablesSource: 'ai',
+          },
+        ],
+      },
+      TEST_NOW,
+    )
+    expect(out.items[0].confusables).toEqual([{ word: 'presumptuous', meaning: '放肆的' }])
+  })
+
   it('早先版本误标的类型 / 与词性不符的语法标记，一并修掉', () => {
     const out = migrateLibrary(
       {

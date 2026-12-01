@@ -868,3 +868,13 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     `id + createdAt`，并在 `browserAudio.test` 加「同 id、不同 createdAt 会重新解码」的用例。
     录音 UI 同时只留「录音」一个状态：每按一次覆盖上一次；A/B 与删除按钮移除
     （再录一遍就是最直接的删掉重来）。
+
+78. **AI 易混项会把说明文字和复读写进词形字段**（2026-12-01）。用户报 `presume` 词卡「好多重复内容」：
+    `confusables[0].word` 存了 32083 字符的 `presume 之外的 `（重复 2673 次）；同类脏值散落在
+    NHS / Showtime / Top of the tree 等多篇（`X 之外的 Y` 84 条、`不可用，改用 Y` 20 条）。
+    解析器原来只按 `|` / `;` 切分，不校验词形；加载迁移又对「结构看起来正常」的条目原样保留。
+    现在统一走 `core/vocabConfusables.ts` 的 `cleanConfusableWord` / `sanitizeConfusables`：
+    含中文说明时取最后一个英文 token，复读只剩原词则丢弃，限长 32 并去重；
+    `parseConfusables`、`applyConfusables`、`migrateLibrary` 三个入口都要过它。
+    注意：词典生成的拼写近邻（ran / runs）默认**不按 lemma 过滤**，否则会改掉既有「一键混淆」行为；
+    只有 AI 写入和加载清洗才按 lemma 丢弃原词自身。

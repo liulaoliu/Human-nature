@@ -20,6 +20,7 @@ import { isSingleEnglishWord } from '../entryKind'
 import { VOCAB_FIELDS, isFieldLocked } from '../vocabFields'
 import { reconcileSense } from './sense'
 import { canRewriteTo, lemmaOf, normalizePos, normalizeWord, cleanGloss } from './word'
+import { sanitizeConfusables } from '../vocabConfusables'
 import {
   betterSource,
   contextFromSource,
@@ -347,7 +348,8 @@ export function applyConfusables(
   const byLemma = new Map<string, VocabConfusable[]>()
   for (const r of results) {
     const lemma = lemmaOf(r.word)
-    if (lemma && r.confusables.length) byLemma.set(lemma, r.confusables)
+    const cleaned = sanitizeConfusables(r.word, r.confusables, { dropSameLemma: source === 'ai' })
+    if (lemma && cleaned?.length) byLemma.set(lemma, cleaned)
   }
   return {
     ...library,

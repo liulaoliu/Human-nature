@@ -11,7 +11,7 @@ import type {
   VocabSource,
   VocabStatus,
 } from '../../types/document'
-import { confusableSourceLabel } from '../vocabConfusables'
+import { confusableSourceLabel, sanitizeConfusables } from '../vocabConfusables'
 import { lemmaOf, normalizePos, normalizeWord } from './word'
 
 /**
@@ -221,6 +221,22 @@ export function normalizeGrammarMarks(library: VocabLibrary): VocabLibrary {
     if (fixed.length === it.grammarMarks.length) return it
     changed = true
     return { ...it, grammarMarks: fixed }
+  })
+  return changed ? { ...library, items } : library
+}
+
+/**
+ * 整库修一遍易混项（AI 跑飞 / 把说明文字写进词形字段）；加载时跑一次即可，幂等。
+ * 全部丢弃时连来源一起清掉——不留下「有来源、没内容」的空壳。
+ */
+export function normalizeConfusables(library: VocabLibrary): VocabLibrary {
+  let changed = false
+  const items = library.items.map((it) => {
+    if (!it.confusables?.length) return it
+    const fixed = sanitizeConfusables(it.lemma || it.word, it.confusables)
+    if (fixed === it.confusables) return it
+    changed = true
+    return { ...it, confusables: fixed, confusablesSource: fixed ? it.confusablesSource : undefined }
   })
   return changed ? { ...library, items } : library
 }

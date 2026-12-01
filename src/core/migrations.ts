@@ -22,7 +22,7 @@ import { hydrateSentenceTexts } from './vocab/sentenceTexts'
 import { applyTombstones } from './vocab/tombstones'
 import { SCHEMA_VERSION, defaultReviewState } from '../types/document'
 import { KIND_ORDER } from './entryKind'
-import { cleanGloss, dedupeLibrary, normalizeGrammarMarks } from './vocab'
+import { cleanGloss, dedupeLibrary, normalizeConfusables, normalizeGrammarMarks } from './vocab'
 import { repairLanguageKinds } from './langPoints'
 import { isVocabConfusableSource } from './vocabConfusables'
 import { normalizeVocabFieldSources } from './vocabFields'
@@ -352,7 +352,9 @@ export function migrateLibrary(raw: unknown, now: Date = new Date()): VocabLibra
   }
   // 先修类型/旧键，再按 lemma 去重：否则旧 usage 笔记的坏键会和同名真单词合并，
   // 修完键之后才去重才能把「笔记」和「单词」分开。
-  const normalized = normalizeGrammarMarks(dedupeLibrary(repairLanguageKinds(library)))
+  const normalized = normalizeGrammarMarks(
+    normalizeConfusables(dedupeLibrary(repairLanguageKinds(library))),
+  )
   return hydrateSentenceTexts(applyTombstones(normalized))
 }
 

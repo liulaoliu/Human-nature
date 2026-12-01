@@ -10,6 +10,7 @@ import {
   isMarkablePos,
   marksForPos,
   needsAiExamples,
+  normalizeConfusables,
   normalizeGrammarMarks,
   ownExamples,
   pickOfflineExamples,
@@ -234,6 +235,35 @@ describe('vocabCardBlocks', () => {
     const blocks = vocabCardBlocks(it, { maxExamples: 2 })
     expect(blocks.find((b) => b.key === 'examples')?.lines).toEqual(['a', 'b'])
     expect(blocks.find((b) => b.key === 'usage')).toBeUndefined()
+  })
+})
+
+describe('normalizeConfusables', () => {
+  it('清洗 AI 跑飞的易混项；干净条目保住引用', () => {
+    const clean = item({ id: 'vocab:adapt', word: 'adapt', lemma: 'adapt', confusables: [{ word: 'adopt' }] })
+    const messy = item({
+      id: 'vocab:presume',
+      word: 'presume',
+      lemma: 'presume',
+      confusables: [{ word: 'presume 之外的 '.repeat(50) }, { word: 'presume 之外的 presumptuous', meaning: '放肆的' }],
+    })
+    const lib = normalizeConfusables({ schemaVersion: 1, items: [clean, messy] })
+    expect(lib.items[0]).toBe(clean)
+    expect(lib.items[1].confusables).toEqual([{ word: 'presumptuous', meaning: '放肆的' }])
+    expect(normalizeConfusables(lib)).toBe(lib)
+  })
+
+  it('全部丢掉时连来源一起清掉', () => {
+    const bad = item({
+      id: 'vocab:x',
+      word: 'x',
+      lemma: 'x',
+      confusables: [{ word: 'x 之外的 x 之外的 ' }],
+      confusablesSource: 'ai',
+    })
+    const lib = normalizeConfusables({ schemaVersion: 1, items: [bad] })
+    expect(lib.items[0].confusables).toBeUndefined()
+    expect(lib.items[0].confusablesSource).toBeUndefined()
   })
 })
 

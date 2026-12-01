@@ -56,6 +56,21 @@ describe('analyzerParse 脏输入容忍', () => {
     ])
   })
 
+  it('混淆项去掉 AI 写进词形的说明文字 / 复读，并去重', () => {
+    const raw = [
+      'presume | presume 之外的 presume 之外的 presume 之外的 ',
+      'productivity | productivity 之外的 prodigality:挥霍 ; productivity 之外的 productivity 之外的 ductility:延展性',
+      'occupant | occupant 形近 occult:神秘的 ; occupant 形近 occupant 音近 ',
+    ].join('\n')
+    expect(parseConfusables(raw)).toEqual([
+      {
+        word: 'productivity',
+        confusables: [{ word: 'prodigality', meaning: '挥霍' }, { word: 'ductility', meaning: '延展性' }],
+      },
+      { word: 'occupant', confusables: [{ word: 'occult', meaning: '神秘的' }] },
+    ])
+  })
+
   it('cleanVocabWord 从「1. **词 (n.)** — 释义」里只取词形', () => {
     expect(cleanVocabWord('1. **impeachment (n.)** — 弹劾')).toBe('impeachment')
     expect(cleanVocabWord('non-native')).toBe('non-native')

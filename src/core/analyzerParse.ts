@@ -1,6 +1,7 @@
 import type { AnalysisResult, Sentence, SentenceAnalysis, WordAnalysis } from '../types/document'
 import { GRAMMAR_MARKS } from '../types/document'
 import { lemmaOf } from './vocab'
+import { cleanConfusableWord } from './vocabConfusables'
 import { wordSpans } from './wordSelect'
 import {
   cleanExampleText,
@@ -298,8 +299,11 @@ export function parseConfusables(raw: string): ConfusableResult[] {
       const p = part.trim()
       if (!p) continue
       const m = p.match(/^(.+?)\s*[:：]\s*(.+)$/)
-      if (m) confusables.push({ word: m[1].trim(), meaning: m[2].trim() })
-      else confusables.push({ word: p })
+      const candidate = cleanConfusableWord(m ? m[1] : p, word)
+      if (!candidate) continue
+      if (confusables.some((c) => c.word.toLowerCase() === candidate.toLowerCase())) continue
+      const meaning = m ? m[2].trim() : ''
+      confusables.push(meaning ? { word: candidate, meaning } : { word: candidate })
     }
     if (confusables.length) out.push({ word, confusables })
   }
