@@ -238,6 +238,35 @@
   background: linear-gradient(90deg, var(--accent-2), var(--accent));
   transition: width 0.2s var(--ease);
 }
+/* 重学 / 重练队列：卡片上方一条带「还剩 N 个」的进度（工具条左栏的 x/y 太小） */
+.study-retry {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  border: 1px solid #4a86c8;
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, rgba(90, 169, 255, 0.14), rgba(90, 169, 255, 0.05)), var(--panel);
+}
+.study-retry-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.study-retry-head b { color: #7fb8ff; }
+.study-retry-count {
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.study-retry-count b { color: var(--accent); font-size: 15px; }
+.study-retry-bar { height: 4px; border-radius: 999px; background: var(--panel-3); overflow: hidden; }
+.study-retry-bar > div {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent-2), var(--accent));
+  transition: width 0.2s var(--ease);
+}
 .drill .study-result.bad { margin-top: 4px; }
 .study-done { text-align: center; padding: 40px 0; }
 

@@ -12,6 +12,7 @@
  *   - `meaningOptions.ts`：选中文释义的四个选项与稳定顺序（视图与会话共用）
  *   - `learnStep.ts`：学习模式「看答案 / 选对 / 选错」的判定与「选对次数」账本
  *   - `reviewStep.ts`：复习模式三键（认识 / 模糊 / 记错了）的写库与摊卡计划
+ *   - `progress.ts`：序列进度口径（第几个 / 共几个 / 还剩几个）
  *   - `drill.ts`：超时「强制锤炼」该不该出现（评分门禁，判完的卡不抢）
  *   - `sense.ts`：义项一致性（词性 / 释义 / 英英必须说同一个义项；词典词性只是占位）
  *
@@ -30,5 +31,6 @@ export * from './vocab/spelling'
 export * from './vocab/meaningOptions'
 export * from './vocab/learnStep'
 export * from './vocab/reviewStep'
+export * from './vocab/progress'
 export * from './vocab/drill'
 export * from './vocab/sense'

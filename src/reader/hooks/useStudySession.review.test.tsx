@@ -226,6 +226,7 @@ describe('useStudySession：复习模式三键', () => {
 
     act(() => api!.retryForgot())
     expect(api!.index).toBe(0)
+    expect(api!.retrying).toBe(true)
     expect(api!.card?.id).toBe('r2')
     act(() => api!.answerReview('good'))
     // 旧游标是上一轮的 2，slice(2, 1) 为空 → 重练卡原地不动；现在从 0 开始拼。

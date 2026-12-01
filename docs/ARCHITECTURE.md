@@ -139,6 +139,7 @@ types ← core ← adapters ← reader
 | 背单词「复习单词」三键 | `src/core/vocab/reviewStep.ts` | 看见单词就能判，不用先翻面：认识 → 直接写 good 并换下一张；模糊 → **先不落库**、摊卡等「下一词」（hard）/「记错了」（again）；忘记 → 立刻 again 并停卡。模糊先不写库是为了「一次决定一次落库」——先 hard 再 again 会在统计里算两次、还把刚加的 repetitions 又清零 |
 | 背单词的键盘映射 | `src/reader/hooks/useStudyHotkeys.ts` | 面板上每个按钮都标了对应键：空格/回车 = 主操作（看答案 → 继续 → 下一词；复习模式 = 看一眼释义）、H = 看答案、1/2/3 = 认识/模糊/忘记了、U = 不认识、M = 记错了、R = 朗读、Q/E = 上一个/下一个、Esc = 结束。「看答案」用 H 而非 A：释义题的 A/D 是左右切换选项 |
 | 背单词「组末拼写测试」（学习模式） | `src/reader/hooks/useStudySpellingRound.ts` + `src/core/vocab/review.ts` 的 `groupEndOf` | 学了多少拼多少（本组全部，不封顶）。`groupEndOf(index, total, size)` 按队列位置切组，size≤0 或 ≥total = 整轮一组；每组大小存 `reader:studyGroupSize`（0 = 跟随范围）。拼错判「不认识」并落库，显示英文原文要求照着重打（输入为空才显示原文），重打不改判定；全拼完主 hook 才把 index 推到组末。正面拼错的卡面状态机在 `hooks/useStudySpellGate.ts`——拆出去的 hook 只管界面状态，落库仍只有主 hook 一个写入方 |
+| 序列进度（第几个 / 共几个 / 还剩几个） | `src/core/vocab/progress.ts` 的 `roundProgress` | 组末拼写与「重学 / 重练」队列共用：position 从 1 起、越界夹到总数、remaining 不含当前词。视图只套结果，不各自 `Math.min` / `Math.max` |
 
 ## 三、两条硬约定（都是踩过坑换来的）
 
@@ -173,6 +174,8 @@ types ← core ← adapters ← reader
   不再追加；「重练忘记的」每轮只发起一次。复习侧靠 `ReviewState.relearn` 把它排进下次复习队列最前，
   hook 不许再自己数出场次数。
 - 背单词计时：`hooks/useStudyTimers`（`paused` 暂停、每 15s 落盘）；卡内编辑的时间不算学习时长。
+- 序列进度（第几个 / 还剩几个）：`core/vocab/progress.ts` 的 `roundProgress`；
+  组末拼写、重学 / 重练队列共用一份，视图不各写 `Math.min(index + 1, total)`。
 - 复习状态分类：`core/vocab/review.ts` 的 `isFresh` / `hasReviewHistory` / `isRelearning`；
   `ReviewState.relearn` 是进入重学的唯一标记（again 时 +1，连续两次答对才清零）。
   **不要用 `repetitions === 0` 判新词**：答错会把它归零，那样「记住过又忘」的词会掉回新词、

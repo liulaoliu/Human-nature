@@ -1,6 +1,86 @@
 # 交接记录
 
-最近一次：**2026-11-01** · 上一次：**2026-10-31**
+最近一次：**2026-12-01** · 上一次：**2026-11-01**
+
+## 2026-12-01
+
+### 当前状态
+
+- 分支 `main`；无 schema 变化（纯前端 UI + 一个 core 纯函数）
+- 门禁：`npm run gates` —— 结果见本条末尾「验证」
+- 本轮只做一件事：背单词「重学 / 重练」队列在卡片上方显示「第 X / Y 个 · 还剩 N 个」
+
+### 用户原话 / 需求
+
+> 在背单词重学重联中，能否也加上进度显示？（还剩多少个）
+
+理解为：从考试「从头重学」或本轮小结「重练忘记的」进入的**重学 / 重练队列**，
+卡片上方要像组末拼写一样显示「第几个 / 共几个 / 还剩几个」。
+（「重联」按「重练」理解；如果用户其实指「重学补考」锤炼里的步骤进度，见下方「没做 / 待确认」。）
+
+### 这轮做了什么
+
+1. **进度口径收口**：新增 `src/core/vocab/progress.ts` 的 `roundProgress(index, total)`，
+   返回 `{ position, total, remaining }`；position 从 1 起、越界夹到 total、remaining 不含当前词。
+   由 `src/core/vocab.ts` 统一导出。组末拼写与重学重练共用这一份，不再各写 `Math.min` / `Math.max`。
+2. **新组件**：`src/reader/panels/StudyRetryProgress.tsx`（+ `.test.tsx`）。
+   卡片上方一条冷色进度：`♻️ 重学重练 · 第 X / Y 个 · 还剩 N 个` + 细进度条。
+   `total` 用**实时 `queueLength`**，不是冻结的 `roundTotal`：
+   重练里再评「忘记了」会把卡追加到队尾，若按冻结分母会显示「还剩 0」但下面还有卡。
+3. **接线**：
+   - `useStudySession` 返回 `retrying`（`startRelearn` / `retryForgot` 都走 `load(..., { retrying: true })`）。
+   - `studyPanelModel.ts` 的 `StudyRoundView` 加 `retrying`；`StudyPanelFromModel` 映射。
+   - `StudyPanel` 只在 `retrying && card` 的卡片分支渲染这条；`roundTest`（组末拼写）和
+     `spellMiss`（判错确认页）分支不渲染，避免和它们自己的进度/判定界面叠一起。
+   - `StudySpellingRound` 改用 `roundProgress`，行为不变。
+4. **样式**：`src/reader/styles/04-study.css` 新增 `.study-retry` / `.study-retry-head` /
+   `.study-retry-count` / `.study-retry-bar`（冷蓝，和「重学补考」的 `drill-relearn` 同色系）。
+5. **测试**：
+   - `src/core/vocab/progress.test.ts`（4 条：正常 / 最后一个 / 越界 / 空队列与 NaN）。
+   - `src/reader/panels/StudyRetryProgress.test.tsx`（3 条：数字 + 进度条 / 最后一词 / 加练卡按实时队列算）。
+   - `StudyPanel.test.tsx` 补 2 条：重学队列显示进度、普通一轮不显示。
+   - `StudyPanelFromModel.test.tsx` 补 `round.retrying` 断言。
+   - `useStudySession.nav.test.tsx` / `useStudySession.review.test.tsx` 各补一条
+     `startRelearn` / `retryForgot` 后 `api.retrying === true`。
+6. **文档**：
+   - `docs/ARCHITECTURE.md`：SSOT 表新增「序列进度」一行；§三·二补一条来源说明。
+   - `docs/TESTING.md` §4：新增人工用例「背单词 · 重学重练进度」。
+
+### 没做 / 待确认
+
+- **如果用户说的「重学重练」其实是「重学补考」锤炼的步骤进度**：
+  `StudyDrill` 现在已经显示 `{step + 1}/{total} · 拼写/选词义/写搭配`，
+  但没有「还剩 N 步」和进度条。要加的话，复用 `roundProgress(step, total)` +
+  同样的进度条样式即可，改动只在 `StudyDrill.tsx`（+ 测试）。
+- **普通复习队列里的重学词**（`ReviewState.relearn > 0` 但整轮不是 `retrying`）：
+  目前不显示这条「还剩 N 个重学词」。如果用户要的是这个口径，需要先定义
+  「剩余」是按整轮队列算，还是只数 `isRelearning` 的词；不要直接套现在的 `retrying`。
+- 没有新增路由 / 没有改存储 / 没有 schema 变化。
+
+### 验证
+
+- 定向测试（7 个文件 / 58 passed）：
+  `npx vitest run src/core/vocab/progress.test.ts src/reader/panels/StudyRetryProgress.test.tsx src/reader/panels/StudyPanel.test.tsx src/reader/panels/StudyPanelFromModel.test.tsx src/reader/panels/StudySpellingRound.test.tsx src/reader/hooks/useStudySession.review.test.tsx src/reader/hooks/useStudySession.nav.test.tsx --pool=forks --maxWorkers=4 --minWorkers=1`
+- `npx tsc -b --pretty false`：通过（无输出）。
+- `npm run gates`（第 1 次）：`tsc` / 静态门禁通过；测试 **3065 passed / 3 failed**。
+  3 条都在 `server/storeApi.test.ts`（`GET /vocab` gzip / identity、学习快照 API），
+  报 `TypeError: fetch failed → bad port`，与本次纯前端改动无关；
+  同一文件单跑（`--pool=forks --maxWorkers=4`）**5 passed**。
+- `npm run gates`（第 2 次，重跑）：**全绿** —— 364 文件 / **3068 passed / 5 skipped**；
+  `tsc -b` + `typecheck:server` + 上帝文件 / hook 体量 / 架构 R1–R9 / vocab-sense / ESLint 全通过。
+  第 1 次的 3 条是并发下的环境抖动，不是代码回归。
+
+### 交接人下一步
+
+1. 看 `git status` / `git diff`，按主题提交；建议 message：
+   `feat: 背单词重学重练显示第几个与剩余数量`。
+2. 若 `npm run gates` 有红，先看对应门禁：架构 R7（新 core 模块必须有同名测试，已加）、
+   hook 体量、上帝文件、ESLint。
+3. 按 `docs/TESTING.md` §4 的人工用例点一遍：
+   复习点两个「忘记了」→「重练忘记的 N 个」看卡片上方；考试拼错 →「从头重学」看 1/1。
+4. 和用户确认「重学补考步骤进度」是否也要，避免把上面的「没做」当成漏做。
+
+---
 
 ## 2026-11-01
 

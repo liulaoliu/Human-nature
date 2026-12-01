@@ -147,6 +147,7 @@ describe('useStudySession：结束会话后恢复被挂起的拷打', () => {
     )
     act(() => api!.startRelearn(['w1'], { keepQuiz: true }))
     expect(api!.queue).toHaveLength(1)
+    expect(api!.retrying).toBe(true)
 
     act(() => api!.close())
     expect(api!.queue).toBeNull()

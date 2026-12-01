@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { VocabItem } from '../../types/document'
-import { normalizePos } from '../../core/vocab'
+import { normalizePos, roundProgress } from '../../core/vocab'
 import { useSpellingDraft } from '../hooks/useSpellingDraft'
 import type { SpellingRoundMiss } from '../hooks/useStudySpellingRound'
 
@@ -40,8 +40,7 @@ export default function StudySpellingRound({
   /** 原文只在「还没有开始重新输入」时显示：一打字就消失，逼你凭记忆打完。 */
   const showAnswer = !!miss && draft.trim() === ''
   /** 进度数字：拼错重打时 index 不动，进度也停在同一词（判定已定，不算往前走）。 */
-  const position = Math.min(index + 1, total)
-  const remaining = Math.max(0, total - position)
+  const { position, remaining } = roundProgress(index, total)
   const submit = () => {
     onCheck(draft)
     // 不论对错都清空：对 → 下一词从空开始；错 → 原文重新显示，按提示再打一遍。

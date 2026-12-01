@@ -4,6 +4,7 @@ import StudyActions from './StudyActions'
 import StudyCardTools from './StudyCardTools'
 import StudyCardView from './StudyCardView'
 import StudyRoundDone from './StudyRoundDone'
+import StudyRetryProgress from './StudyRetryProgress'
 import StudySpellMiss from './StudySpellMiss'
 import StudySpellingRound from './StudySpellingRound'
 import StudyToolbar from './StudyToolbar'
@@ -26,6 +27,7 @@ export default function StudyPanel({ model }: StudyPanelProps) {
     queueLength,
     roundTotal,
     extraCount,
+    retrying,
     index,
     mode,
     deck,
@@ -178,6 +180,7 @@ export default function StudyPanel({ model }: StudyPanelProps) {
           <StudySpellMiss miss={spellMiss} onAck={onAckSpellMiss} />
         ) : card ? (
           <>
+            {retrying && <StudyRetryProgress index={index} total={queueLength} />}
             {!drillReason && (
               <StudyCardView
                 card={card}

@@ -380,6 +380,8 @@ export function useStudySession(params: UseStudySessionParams) {
     canRetryForgot,
     roundTotal,
     extraCount: grading.extraCount,
+    /** 这一轮是「重学 / 重练」队列（考试「从头重学」或收尾「重练忘记的」）。 */
+    retrying,
     card,
     /** 组末拼写测试（学习模式每组结束）：非空时整页显示它，`card` 已换成测试里的词。 */
     roundTest: spellingRound.test,

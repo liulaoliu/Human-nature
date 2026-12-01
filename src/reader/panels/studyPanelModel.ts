@@ -24,6 +24,8 @@ export interface StudyRoundView {
   roundTotal: number
   /** 忘记/模糊触发的加练次数（单独计数，不计入分母）。 */
   extraCount: number
+  /** 这一轮是「重学 / 重练」队列（从考试重学或收尾重练进来）：卡片上方显示进度。 */
+  retrying: boolean
   index: number
   mode: StudyMode
   deck: StudyDeck

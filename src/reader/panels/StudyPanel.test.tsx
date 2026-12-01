@@ -24,6 +24,7 @@ function panelModel(over: Partial<StudyPanelFlat> = {}): StudyPanelModel {
     queueLength: 10,
     roundTotal: 10,
     extraCount: 0,
+    retrying: false,
     index: 0,
     mode: 'learn',
     deck: 'word',
@@ -104,6 +105,7 @@ function panelModel(over: Partial<StudyPanelFlat> = {}): StudyPanelModel {
       queueLength: p.queueLength,
       roundTotal: p.roundTotal,
       extraCount: p.extraCount,
+      retrying: p.retrying,
       index: p.index,
       mode: p.mode,
       deck: p.deck,
@@ -200,6 +202,21 @@ describe('StudyPanel：卡片与评分', () => {
     onSpeak.mockClear()
     rerender(<StudyPanel model={panelModel({ onSpeak, spelling: true })} />)
     expect(onSpeak).not.toHaveBeenCalled()
+  })
+
+  it('重学 / 重练队列：卡片上方显示「第几个 / 还剩几个」，按实时队列算', () => {
+    const { rerender } = render(<StudyPanel model={panelModel({ retrying: true, index: 2, queueLength: 7 })} />)
+    expect(screen.getByLabelText('重学重练进度：第 3 个，共 7 个').textContent).toContain('还剩 4 个')
+    expect(screen.getByRole('progressbar', { name: '重学重练进度' }).getAttribute('aria-valuenow')).toBe('3')
+
+    // 加练卡追加后 total 跟着长：不按冻结的 roundTotal 说「还剩 0」
+    rerender(<StudyPanel model={panelModel({ retrying: true, index: 4, roundTotal: 5, queueLength: 9 })} />)
+    expect(screen.getByLabelText('重学重练进度：第 5 个，共 9 个').textContent).toContain('还剩 4 个')
+  })
+
+  it('普通一轮不重复显示整轮进度（左栏工具条已经有 x/y）', () => {
+    render(<StudyPanel model={panelModel({ retrying: false })} />)
+    expect(screen.queryByRole('progressbar', { name: '重学重练进度' })).toBeNull()
   })
 
   it('未揭示：只有「显示释义」；点了才出现评分', () => {
