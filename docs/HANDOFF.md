@@ -7,6 +7,7 @@
 ### 当前状态
 
 - 分支 `main`；无 schema 变化（纯前端 UI + 一个 core 纯函数）
+- 提交：`d025854` `feat: 背单词重学重练显示第几个与剩余数量`（工作树干净）
 - 门禁：`npm run gates` —— 结果见本条末尾「验证」
 - 本轮只做一件事：背单词「重学 / 重练」队列在卡片上方显示「第 X / Y 个 · 还剩 N 个」
 
@@ -72,8 +73,8 @@
 
 ### 交接人下一步
 
-1. 看 `git status` / `git diff`，按主题提交；建议 message：
-   `feat: 背单词重学重练显示第几个与剩余数量`。
+1. 本轮已提交：`d025854`（工作树干净）。要改就在它上面继续；看 diff 用 `git show d025854`。
+   提交里已包含代码、测试、ARCHITECTURE / TESTING / HANDOFF。
 2. 若 `npm run gates` 有红，先看对应门禁：架构 R7（新 core 模块必须有同名测试，已加）、
    hook 体量、上帝文件、ESLint。
 3. 按 `docs/TESTING.md` §4 的人工用例点一遍：
