@@ -133,6 +133,49 @@ describe('useStudySequence：组末拼写与推进', () => {
   })
 })
 
+describe('useStudySequence：本轮重学数（开轮冻结）', () => {
+  const relearned = (n: number) => ({ ...vocabItem().reviewState, relearn: n })
+
+  it('load 时数一次：relearn > 0 的算，普通词不算', () => {
+    const items = [
+      vocabItem({ id: 'w1', word: 'one', lemma: 'one', meaning: '一', reviewState: relearned(1) }),
+      vocabItem({ id: 'w2', word: 'two', lemma: 'two', meaning: '二' }),
+      vocabItem({ id: 'w3', word: 'three', lemma: 'three', meaning: '三', reviewState: relearned(2) }),
+    ]
+    const hook = renderHook(() => useHarness({ items }))
+    act(() => current(hook).sequence.load(items))
+
+    expect(current(hook).sequence.relearnCount).toBe(2)
+  })
+
+  it('开轮后队列里的词状态变了也不重算（冻结值，避免答题时数字自己变小）', () => {
+    const items = [
+      vocabItem({ id: 'w1', word: 'one', lemma: 'one', meaning: '一', reviewState: relearned(1) }),
+      vocabItem({ id: 'w2', word: 'two', lemma: 'two', meaning: '二' }),
+    ]
+    const hook = renderHook(() => useHarness({ items }))
+    act(() => current(hook).sequence.load(items))
+    expect(current(hook).sequence.relearnCount).toBe(1)
+
+    // 词库里 w1 已经退出重学（relearn 归 0），但本轮那句话不该跟着变
+    act(() => current(hook).sequence.load([{ ...items[0]!, reviewState: relearned(0) }, items[1]!]))
+    expect(current(hook).sequence.relearnCount).toBe(0)
+  })
+
+  it('重练队列也按重练的那批词重新数', () => {
+    const items = [
+      vocabItem({ id: 'w1', word: 'one', lemma: 'one', meaning: '一', reviewState: relearned(1) }),
+      vocabItem({ id: 'w2', word: 'two', lemma: 'two', meaning: '二', reviewState: relearned(1) }),
+    ]
+    const hook = renderHook(() => useHarness({ items, forgotIds: ['w1'] }))
+    act(() => current(hook).sequence.load(items))
+    expect(current(hook).sequence.relearnCount).toBe(2)
+
+    act(() => current(hook).sequence.retryForgot())
+    expect(current(hook).sequence.relearnCount).toBe(1)
+  })
+})
+
 describe('useStudySequence：收尾重练', () => {
   it('重练忘记的词：换队列、重置账本、标 retrying', () => {
     const items = words()

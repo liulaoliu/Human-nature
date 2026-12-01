@@ -46,6 +46,13 @@
 6. **文档**：
    - `docs/ARCHITECTURE.md`：SSOT 表新增「序列进度」一行；§三·二补一条来源说明。
    - `docs/TESTING.md` §4：新增人工用例「背单词 · 重学重练进度」。
+7. **普通复习队列的重学提示**（同日后半段，见下方「没做 / 待确认」第 2 条）：
+   - `src/core/vocab/studyView.ts` 新增 `countRelearning(items)`（+ `.test.ts` 3 条）。
+   - `useStudySequence` 新增 `relearnCount` 状态：`load` 与 `retryForgot` 各装一次就冻结。
+   - 新组件 `src/reader/panels/StudyRelearnHint.tsx`（+ `.test.tsx` 4 条：文案 / 不说「还剩」/ 0 不渲染 / 脏数据不渲染）。
+   - `StudyRoundView.relearnCount` → `StudyPanelFromModel` → `StudyPanel`：
+     `retrying ? <StudyRetryProgress/> : <StudyRelearnHint/>`。
+   - 样式 `.study-relearn-hint` 在 `src/reader/styles/04-study.css`（左侧一道冷蓝竖线，无进度条）。
 
 ### 没做 / 待确认
 
@@ -54,9 +61,16 @@
   `{step + 1}/{total} · 拼写/选词义/写搭配`，**不加「还剩 N 步」和进度条**。
   重学补考是**单卡评分门禁**（拼写 → 选词义 → 写搭配，三步按卡上数据动态取舍），
   不是一批词连考，所以没有「整批进度」可报；以后别再把它当漏做补上。
-- **普通复习队列里的重学词**（`ReviewState.relearn > 0` 但整轮不是 `retrying`）：
-  目前不显示这条「还剩 N 个重学词」。如果用户要的是这个口径，需要先定义
-  「剩余」是按整轮队列算，还是只数 `isRelearning` 的词；不要直接套现在的 `retrying`。
+- **普通复习队列里的重学词**（`ReviewState.relearn > 0` 但整轮不是 `retrying`）→ **已做（2026-12-01 第二件事）**：
+  用户原话「倒不如你直接做了，我看你的想法很好」，采纳上一轮建议的保守形态：
+  卡片上方只显示一句 `♻️ 本轮有 N 个词在重学 · 会优先排在最前；答对两次才退出重学`。
+  - **只报总数，不报「还剩 N 个」、不做进度条**——这是刻意的，别再补：
+    重学词混在整轮队列里（`buildReviewQueue` 排最前），没有「重学这一段」；
+    按整轮算剩余会把非重学词算进去（说谎），只数重学词要每卡重扫。
+  - **开轮数一次就冻结**：`relearn` 是 SRS 中间态，答对一次可能仍在重学，
+    实时重算会让数字在答题中自己变小。
+  - 和 `retrying` 整轮队列互斥：那种队列有真分母，显示 `StudyRetryProgress`（带「还剩」），
+    不再叠这句。
 - 没有新增路由 / 没有改存储 / 没有 schema 变化。
 
 ### 验证

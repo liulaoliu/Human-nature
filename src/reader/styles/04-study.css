@@ -238,6 +238,19 @@
   background: linear-gradient(90deg, var(--accent-2), var(--accent));
   transition: width 0.2s var(--ease);
 }
+/* 普通复习队列里「本轮有几个重学词」：一句状态说明，不报「还剩」、不带进度条 */
+.study-relearn-hint {
+  flex: 0 0 auto;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid #4a86c8;
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 13px;
+}
+.study-relearn-hint b { color: #7fb8ff; }
+:root[data-theme='green'] .study-relearn-hint b { color: #2f6fb3; }
 /* 重学 / 重练队列：卡片上方一条带「还剩 N 个」的进度（工具条左栏的 x/y 太小） */
 .study-retry {
   flex: 0 0 auto;

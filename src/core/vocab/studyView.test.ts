@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { studyCardView } from './studyView'
+import { countRelearning, studyCardView } from './studyView'
 import { createLibrary } from './library'
 import { vocabItem } from '../testFixtures'
 import type { VocabItem } from '../../types/document'
@@ -100,5 +100,29 @@ describe('studyCardView：当前卡与门禁', () => {
       meaningCleared: false,
     })
     expect(view.meaningRequired).toBe(false)
+  })
+})
+
+describe('countRelearning：本轮有几个词在重学', () => {
+  const relearn = (n: number) => ({ ...vocabItem().reviewState, relearn: n })
+
+  it('只数 relearn > 0 的，普通词和新词不算', () => {
+    expect(
+      countRelearning([
+        vocabItem({ id: 'vocab:a', reviewState: relearn(1) }),
+        vocabItem({ id: 'vocab:b', reviewState: relearn(2) }),
+        vocabItem({ id: 'vocab:c' }),
+        vocabItem({ id: 'vocab:d', reviewState: relearn(0) }),
+      ]),
+    ).toBe(2)
+  })
+
+  it('空队列是 0，不是 NaN', () => {
+    expect(countRelearning([])).toBe(0)
+  })
+
+  it('全部在重学 = 队列长度', () => {
+    const items = [vocabItem({ id: 'vocab:a', reviewState: relearn(3) }), vocabItem({ id: 'vocab:b', reviewState: relearn(1) })]
+    expect(countRelearning(items)).toBe(items.length)
   })
 })

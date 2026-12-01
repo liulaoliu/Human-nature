@@ -25,6 +25,7 @@ function panelModel(over: Partial<StudyPanelFlat> = {}): StudyPanelModel {
     roundTotal: 10,
     extraCount: 0,
     retrying: false,
+    relearnCount: 0,
     index: 0,
     mode: 'learn',
     deck: 'word',
@@ -106,6 +107,7 @@ function panelModel(over: Partial<StudyPanelFlat> = {}): StudyPanelModel {
       roundTotal: p.roundTotal,
       extraCount: p.extraCount,
       retrying: p.retrying,
+      relearnCount: p.relearnCount,
       index: p.index,
       mode: p.mode,
       deck: p.deck,
@@ -217,6 +219,22 @@ describe('StudyPanel：卡片与评分', () => {
   it('普通一轮不重复显示整轮进度（左栏工具条已经有 x/y）', () => {
     render(<StudyPanel model={panelModel({ retrying: false })} />)
     expect(screen.queryByRole('progressbar', { name: '重学重练进度' })).toBeNull()
+  })
+
+  it('普通复习队列里有重学词：一句「本轮有 N 个」，不报还剩、不出进度条', () => {
+    render(<StudyPanel model={panelModel({ retrying: false, relearnCount: 3 })} />)
+
+    const hint = screen.getByLabelText('本轮有 3 个词在重学')
+    expect(hint.textContent).toContain('本轮有 3 个词在重学')
+    expect(hint.textContent).not.toContain('还剩')
+    expect(screen.queryByRole('progressbar', { name: '重学重练进度' })).toBeNull()
+  })
+
+  it('重学 / 重练整轮队列只显示带「还剩」的进度，不再叠一句「本轮有 N 个」', () => {
+    render(<StudyPanel model={panelModel({ retrying: true, relearnCount: 3, index: 0, queueLength: 5 })} />)
+
+    expect(screen.getByRole('progressbar', { name: '重学重练进度' })).toBeTruthy()
+    expect(screen.queryByLabelText(/本轮有 \d+ 个词在重学/)).toBeNull()
   })
 
   it('未揭示：只有「显示释义」；点了才出现评分', () => {

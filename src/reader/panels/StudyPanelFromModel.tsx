@@ -33,6 +33,7 @@ export function toStudyPanelModel({ study, items, speak, onExam }: StudyPanelFro
       roundTotal: api.roundTotal,
       extraCount: api.extraCount,
       retrying: api.retrying,
+      relearnCount: api.relearnCount,
       index: api.index,
       mode: api.mode,
       deck: api.deck,

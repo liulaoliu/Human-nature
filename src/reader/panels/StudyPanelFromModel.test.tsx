@@ -13,6 +13,7 @@ function api(over: Record<string, unknown> = {}): ReturnType<typeof useStudySess
     roundTotal: 10,
     extraCount: 2,
     retrying: true,
+    relearnCount: 4,
     index: 3,
     mode: 'review',
     deck: 'collocation',
@@ -106,6 +107,7 @@ describe('StudyPanelFromModel：唯一翻译层', () => {
     expect(model.round.items).toEqual([card])
     expect(model.round.queueLength).toBe(1)
     expect(model.round.retrying).toBe(true)
+    expect(model.round.relearnCount).toBe(4)
     expect(model.round.index).toBe(3)
     expect(model.round.mode).toBe('review')
     expect(model.round.grandSeconds).toBe(100)

@@ -26,6 +26,13 @@ export interface StudyRoundView {
   extraCount: number
   /** 这一轮是「重学 / 重练」队列（从考试重学或收尾重练进来）：卡片上方显示进度。 */
   retrying: boolean
+  /**
+   * 本轮**开轮时**有多少个词在重学（冻结值，不随答题变化）。
+   *
+   * 只报「本轮有 N 个」，不报「还剩 N 个」——重学词混在整轮队列里，没有「重学这一段」，
+   * 实时剩余量会随 SRS 中间态自己变小。口径见 `core/vocab/studyView` 的 `countRelearning`。
+   */
+  relearnCount: number
   index: number
   mode: StudyMode
   deck: StudyDeck

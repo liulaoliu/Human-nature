@@ -1,6 +1,24 @@
 import type { VocabItem, VocabLibrary } from '../../types/document'
 import { canQuizMeaning, isRelearning, needsMeaningCheck } from './review'
 
+/**
+ * 一轮队列里有多少个词正在重学（`relearn > 0`）。
+ *
+ * **只在开轮时算一次**，本轮内冻结——不要在视图里实时重算：
+ * `relearn` 是 SRS 的中间态（答对一次可能仍在重学，连续两次答对才退出），
+ * 实时重算会让这个数字在你答题过程中自己变小，「本轮有 3 个」忽然变成 2 个，
+ * 看起来像弄丢了什么。
+ *
+ * 也**不报「还剩 N 个」**：重学词混在整轮队列里，没有「重学这一段」；
+ * 剩余量要么按整轮算（会把非重学词也算进去，说谎），要么每卡重扫（分母抖动）。
+ * 想报进度请用 `StudyRetryProgress`（那是真有整轮的「重学 / 重练」队列）。
+ */
+export function countRelearning(items: VocabItem[]): number {
+  let n = 0
+  for (const it of items) if (isRelearning(it)) n += 1
+  return n
+}
+
 export interface StudyCardViewParams {
   library: VocabLibrary
   queue: VocabItem[] | null
