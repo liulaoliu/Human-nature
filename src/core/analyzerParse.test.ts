@@ -71,6 +71,13 @@ describe('analyzerParse 脏输入容忍', () => {
     ])
   })
 
+  it('混淆项的释义清掉词典转义与多余空白', () => {
+    const bs = String.fromCharCode(92)
+    expect(parseConfusables(`adapt | adopt:收养${bs} ; adept:  熟练的  `)).toEqual([
+      { word: 'adapt', confusables: [{ word: 'adopt', meaning: '收养' }, { word: 'adept', meaning: '熟练的' }] },
+    ])
+  })
+
   it('cleanVocabWord 从「1. **词 (n.)** — 释义」里只取词形', () => {
     expect(cleanVocabWord('1. **impeachment (n.)** — 弹劾')).toBe('impeachment')
     expect(cleanVocabWord('non-native')).toBe('non-native')

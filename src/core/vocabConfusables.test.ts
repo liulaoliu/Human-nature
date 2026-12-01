@@ -74,6 +74,19 @@ describe('sanitizeConfusables', () => {
     ])
   })
 
+  it('释义也走 cleanGloss：去掉词典转义与多余空白', () => {
+    const bs = String.fromCharCode(92)
+    expect(
+      sanitizeConfusables('adapt', [
+        { word: 'adopt', meaning: `vt. 采用${bs}` },
+        { word: 'adept', meaning: '  熟练的  ' },
+      ]),
+    ).toEqual([
+      { word: 'adopt', meaning: 'vt. 采用' },
+      { word: 'adept', meaning: '熟练的' },
+    ])
+  })
+
   it('默认不按 lemma 过滤（词典拼写近邻里的 ran / runs 要保留）', () => {
     expect(sanitizeConfusables('run', [{ word: 'ran' }, { word: 'runs' }])).toEqual([
       { word: 'ran' },

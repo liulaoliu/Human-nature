@@ -1,5 +1,5 @@
 import type { VocabConfusable, VocabConfusableSource } from '../types/document'
-import { lemmaOf, normalizeWord } from './vocab/word'
+import { cleanGloss, lemmaOf, normalizeWord } from './vocab/word'
 
 /**
  * 易混项来源（唯一事实来源）。
@@ -89,7 +89,8 @@ export function sanitizeConfusables(
       continue
     }
     seen.add(key)
-    const meaning = c.meaning?.trim()
+    // 释义也走 `cleanGloss`：词典生成的条目常带 `\` 转义 / 多余空白。
+    const meaning = cleanGloss(c.meaning) || undefined
     if (word !== c.word || (c.meaning !== undefined && meaning !== c.meaning)) changed = true
     out.push(meaning ? { word, meaning } : { word })
   }

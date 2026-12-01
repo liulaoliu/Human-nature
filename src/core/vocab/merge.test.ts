@@ -253,6 +253,22 @@ describe('normalizeConfusables', () => {
     expect(normalizeConfusables(lib)).toBe(lib)
   })
 
+  it('词形干净、只有释义脏时也修（词典转义 / 多余空白）', () => {
+    const bs = String.fromCharCode(92)
+    const dirty = item({
+      id: 'vocab:lend',
+      word: 'lend',
+      lemma: 'lend',
+      confusables: [{ word: 'bend', meaning: `vt. 弯曲${bs}` }, { word: 'enid', meaning: '  n. 伊妮德  ' }],
+    })
+    const lib = normalizeConfusables({ schemaVersion: 1, items: [dirty] })
+    expect(lib.items[0].confusables).toEqual([
+      { word: 'bend', meaning: 'vt. 弯曲' },
+      { word: 'enid', meaning: 'n. 伊妮德' },
+    ])
+    expect(normalizeConfusables(lib)).toBe(lib)
+  })
+
   it('全部丢掉时连来源一起清掉', () => {
     const bad = item({
       id: 'vocab:x',
