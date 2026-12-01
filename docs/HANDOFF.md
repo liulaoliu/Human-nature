@@ -49,10 +49,12 @@
    - `docs/ARCHITECTURE.md`：SSOT 表新增「序列进度」一行；§三·二补一条来源说明。
    - `docs/TESTING.md` §4：新增人工用例「背单词 · 重学重练进度」。
 7. **普通复习队列的重学提示**（同日后半段，见下方「没做 / 待确认」第 2 条）：
-   - `src/core/vocab/studyView.ts` 新增 `countRelearning(items)`（+ `.test.ts` 3 条）。
-   - `useStudySequence` 新增 `relearnCount` 状态：`load` 与 `retryForgot` 各装一次就冻结。
-   - 新组件 `src/reader/panels/StudyRelearnHint.tsx`（+ `.test.tsx` 4 条：文案 / 不说「还剩」/ 0 不渲染 / 脏数据不渲染）。
-   - `StudyRoundView.relearnCount` → `StudyPanelFromModel` → `StudyPanel`：
+   - `src/core/vocab/studyView.ts` 新增 `relearnProgress(queue, index, items)`
+     → `{ total, remaining }`（+ `.test.ts` 5 条）。
+   - **每次渲染实时算**（用词库最新状态、按 id 去重、remaining 不含当前卡），
+     不冻结、不在 hook 里存状态——用户 2026-12-01 要求「动态」。
+   - 新组件 `src/reader/panels/StudyRelearnHint.tsx`（+ `.test.tsx` 6 条）。
+   - `StudyRoundView.relearnTotal / relearnRemaining` → `StudyPanelFromModel` → `StudyPanel`：
      `retrying ? <StudyRetryProgress/> : <StudyRelearnHint/>`。
    - 样式 `.study-relearn-hint` 在 `src/reader/styles/04-study.css`（左侧一道冷蓝竖线，无进度条）。
 
@@ -64,13 +66,14 @@
   重学补考是**单卡评分门禁**（拼写 → 选词义 → 写搭配，三步按卡上数据动态取舍），
   不是一批词连考，所以没有「整批进度」可报；以后别再把它当漏做补上。
 - **普通复习队列里的重学词**（`ReviewState.relearn > 0` 但整轮不是 `retrying`）→ **已做（2026-12-01 第二件事）**：
-  用户原话「倒不如你直接做了，我看你的想法很好」，采纳上一轮建议的保守形态：
-  卡片上方只显示一句 `♻️ 本轮有 N 个词在重学 · 会优先排在最前；答对两次才退出重学`。
-  - **只报总数，不报「还剩 N 个」、不做进度条**——这是刻意的，别再补：
-    重学词混在整轮队列里（`buildReviewQueue` 排最前），没有「重学这一段」；
-    按整轮算剩余会把非重学词算进去（说谎），只数重学词要每卡重扫。
-  - **开轮数一次就冻结**：`relearn` 是 SRS 中间态，答对一次可能仍在重学，
-    实时重算会让数字在答题中自己变小。
+  用户原话「倒不如你直接做了，我看你的想法很好」，当时采纳保守形态（只报总数、开轮冻结）。
+  同日用户看到效果后要求「变化为动态队列」（m00360），于是改成**实时重算 + 报剩余**：
+  卡片上方一句 `♻️ 本轮有 N 个词在重学 · 还剩 M 个 · 答对两次才退出重学`。
+  - **实时，不冻结**：`relearnProgress` 每次渲染按词库最新状态算；答对两次退出重学后
+    N 和 M 会跟着变小。这是用户明确要的，**别再改回冻结**。
+  - **仍然没有进度条**：实时口径下已退出重学的词直接从分母消失，
+    `total - remaining` 不是「做完了几个」，拿它画条会说谎。
+  - `remaining` 不含当前卡；加练让同一个词多次出场时按 id 去重。
   - 和 `retrying` 整轮队列互斥：那种队列有真分母，显示 `StudyRetryProgress`（带「还剩」），
     不再叠这句。
 - 没有新增路由 / 没有改存储 / 没有 schema 变化。
@@ -97,8 +100,11 @@
 3. 按 `docs/TESTING.md` §4 的人工用例点一遍：
    复习点两个「忘记了」→「重练忘记的 N 个」看卡片上方；考试拼错 →「从头重学」看 1/1。
 4. ~~和用户确认「重学补考步骤进度」是否也要~~ → 已确认**不做**（见上「没做 / 待确认」第 1 条），
-   别再补。「普通复习队列里的重学词」也已按保守形态做完（第 2 条，提交 `9d19fbb`），
-   只剩一句「本轮有 N 个」；**别给它加「还剩」和进度条**。
+   别再补。「普通复习队列里的重学词」已做完并改成**实时 + 报剩余**（第 2 条，提交 `9d19fbb` + 后续动态化），
+   现在显示「本轮有 N 个 · 还剩 M 个」；**仍然别加进度条**（理由见上）。
+5. 用户 2026-12-01 还勾选了「队列顺序也动态重排」（本轮中途变重学的词立刻插到当前卡后面），
+   这一项**尚未实现**——它要改 `useStudySequence.advanceFrom` 的组末切组口径，风险比前两项大，
+   单独做、单独跑门禁。
 
 ---
 

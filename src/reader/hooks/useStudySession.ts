@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { emptyExtraRound, studyCardView, type ExtraRound } from '../../core/vocab'
+import { emptyExtraRound, relearnProgress, studyCardView, type ExtraRound } from '../../core/vocab'
 import type { VocabItem, VocabLibrary } from '../../types/document'
 import type { ActivityCat } from '../../core/activity'
 import { useStudyAnswering } from './useStudyAnswering'
@@ -155,6 +155,15 @@ export function useStudySession(params: UseStudySessionParams) {
     roundCard: spellingRound.card,
   })
 
+  /**
+   * 本轮重学进度（普通复习队列的提示条用）。
+   *
+   * **每次渲染按词库最新状态重算**，不冻结：`relearn` 是 SRS 中间态，
+   * 答对一次可能仍在重学、连续两次答对才退出，用户 2026-12-01 明确要「动态」。
+   * 口径（去重 / 用最新状态 / remaining 不含当前卡）全在 `core/vocab/studyView`。
+   */
+  const { total: relearnTotal, remaining: relearnRemaining } = relearnProgress(queue, index, library.items)
+
   /** 卡内编辑 / 两步删除（队列与进度仍由本 hook 推进）。 */
   const {
     editOpen,
@@ -205,7 +214,6 @@ export function useStudySession(params: UseStudySessionParams) {
     back: backStep,
     forward: forwardStep,
     retryForgot,
-    relearnCount,
     canRetryForgot,
   } = useStudySequence({
     library,
@@ -383,8 +391,9 @@ export function useStudySession(params: UseStudySessionParams) {
     extraCount: grading.extraCount,
     /** 这一轮是「重学 / 重练」队列（考试「从头重学」或收尾「重练忘记的」）。 */
     retrying,
-    /** 本轮开轮时有多少个词在重学（冻结值）；普通复习队列里用它提示「会优先排在最前」。 */
-    relearnCount,
+    /** 本轮有多少个词在重学（实时重算）/ 当前卡之后还剩几个；普通复习队列的提示条用。 */
+    relearnTotal,
+    relearnRemaining,
     card,
     /** 组末拼写测试（学习模式每组结束）：非空时整页显示它，`card` 已换成测试里的词。 */
     roundTest: spellingRound.test,

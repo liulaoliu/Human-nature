@@ -140,7 +140,7 @@ types ← core ← adapters ← reader
 | 背单词的键盘映射 | `src/reader/hooks/useStudyHotkeys.ts` | 面板上每个按钮都标了对应键：空格/回车 = 主操作（看答案 → 继续 → 下一词；复习模式 = 看一眼释义）、H = 看答案、1/2/3 = 认识/模糊/忘记了、U = 不认识、M = 记错了、R = 朗读、Q/E = 上一个/下一个、Esc = 结束。「看答案」用 H 而非 A：释义题的 A/D 是左右切换选项 |
 | 背单词「组末拼写测试」（学习模式） | `src/reader/hooks/useStudySpellingRound.ts` + `src/core/vocab/review.ts` 的 `groupEndOf` | 学了多少拼多少（本组全部，不封顶）。`groupEndOf(index, total, size)` 按队列位置切组，size≤0 或 ≥total = 整轮一组；每组大小存 `reader:studyGroupSize`（0 = 跟随范围）。拼错判「不认识」并落库，显示英文原文要求照着重打（输入为空才显示原文），重打不改判定；全拼完主 hook 才把 index 推到组末。正面拼错的卡面状态机在 `hooks/useStudySpellGate.ts`——拆出去的 hook 只管界面状态，落库仍只有主 hook 一个写入方 |
 | 序列进度（第几个 / 共几个 / 还剩几个） | `src/core/vocab/progress.ts` 的 `roundProgress` | 组末拼写与「重学 / 重练」队列共用：position 从 1 起、越界夹到总数、remaining 不含当前词。视图只套结果，不各自 `Math.min` / `Math.max` |
-| 「本轮有几个词在重学」 | `src/core/vocab/studyView.ts` 的 `countRelearning` | **开轮时数一次就冻结**（`useStudySequence.load` / `retryForgot`），本轮内不重算。`relearn` 是 SRS 中间态（答对两次才退出），实时重算会让数字在答题中自己变小。只报总数，**不报「还剩」、不做进度条**——重学词混在整轮队列里，没有「重学这一段」，剩余量要么把非重学词算进去（说谎）要么每卡重扫（分母抖动）。有真分母的是 `retrying` 整轮队列，用 `StudyRetryProgress` |
+| 「本轮有几个词在重学 / 还剩几个」 | `src/core/vocab/studyView.ts` 的 `relearnProgress(queue, index, items)` | **每次渲染按词库最新状态重算**（用户 2026-12-01 要求动态）：`relearn` 是 SRS 中间态（答对两次才退出），冻结的数字会变成谎言。三条口径固定在这里——① 用**词库最新状态**不用队列快照（判过的词 `relearn` 已变）；② **按 id 去重**（加练会让同一个词在队列里出现多次）；③ `remaining` **不含当前卡**。**不做进度条**：实时口径下已退出重学的词直接从分母消失，`total - remaining` 不是「做完了几个」，拿它画条会说谎。有真分母的是 `retrying` 整轮队列，用 `StudyRetryProgress` |
 
 ## 三、两条硬约定（都是踩过坑换来的）
 
@@ -177,8 +177,9 @@ types ← core ← adapters ← reader
 - 背单词计时：`hooks/useStudyTimers`（`paused` 暂停、每 15s 落盘）；卡内编辑的时间不算学习时长。
 - 序列进度（第几个 / 还剩几个）：`core/vocab/progress.ts` 的 `roundProgress`；
   组末拼写、重学 / 重练队列共用一份，视图不各写 `Math.min(index + 1, total)`。
-- 「本轮有几个词在重学」：`core/vocab/studyView.ts` 的 `countRelearning`，开轮数一次即冻结；
-  只在普通复习队列显示一句说明，**不报剩余、不做进度条**（理由见 §二 SSOT 表那一行）。
+- 「本轮有几个词在重学 / 还剩几个」：`core/vocab/studyView.ts` 的 `relearnProgress`，
+  **每次渲染实时算**（用词库最新状态、按 id 去重、remaining 不含当前卡）；
+  只在普通复习队列显示一句说明，**不做进度条**（理由见 §二 SSOT 表那一行）。
 - 复习状态分类：`core/vocab/review.ts` 的 `isFresh` / `hasReviewHistory` / `isRelearning`；
   `ReviewState.relearn` 是进入重学的唯一标记（again 时 +1，连续两次答对才清零）。
   **不要用 `repetitions === 0` 判新词**：答错会把它归零，那样「记住过又忘」的词会掉回新词、

@@ -1,7 +1,6 @@
-import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useRef, type Dispatch, type SetStateAction } from 'react'
 import {
   beginExtraRound,
-  countRelearning,
   emptyExtraRound,
   groupEndOf,
   planRetryForgot,
@@ -66,13 +65,6 @@ export function useStudySequence({
 }: UseStudySequenceParams) {
   const { reset: resetSpellingRound } = spellingRound
   const { resetLedger, getForgotIds } = grading
-  /**
-   * 本轮队列里有多少个词**开轮时**在重学（`relearn > 0`）。
-   *
-   * 开轮冻结、本轮内不重算：`relearn` 是 SRS 中间态，答对一次可能仍在重学，
-   * 实时重算会让这个数字在答题过程中自己变小。只在装轮 / 重练时装一次。
-   */
-  const [relearnCount, setRelearnCount] = useState(0)
   /** 正在拼写测试的这一组的组末下标（拼完把 index 推到这里）。 */
   const pendingGroupEndRef = useRef<number | null>(null)
   /** 当前组在队列里的起点（组完成时前移；重开一轮归零）。 */
@@ -82,7 +74,6 @@ export function useStudySequence({
     setExtraRound(emptyExtraRound())
     resetLedger()
     setRetrying(false)
-    setRelearnCount(0)
     groupCursorRef.current = 0
     pendingGroupEndRef.current = null
     resetSpellingRound()
@@ -130,8 +121,6 @@ export function useStudySequence({
       setQueue(items)
       setExtraRound(beginExtraRound(items.map((it) => it.id)))
       setRoundTotal(items.length)
-      // 重学数在开轮时算一次就冻结（`countRelearning` 的注释说明为什么不能实时算）
-      setRelearnCount(countRelearning(items))
       setRetrying(!!opts?.retrying)
       setIndex(0)
     },
@@ -186,7 +175,6 @@ export function useStudySequence({
     resetSpellingRound()
     setQueue(retryItems)
     setRoundTotal(retryItems.length)
-    setRelearnCount(countRelearning(retryItems))
     setRetrying(true)
     setIndex(0)
     resetCardUi()
@@ -212,8 +200,6 @@ export function useStudySequence({
     back,
     forward,
     retryForgot,
-    /** 本轮开轮时有多少个词在重学（冻结值，不随答题变化）。 */
-    relearnCount,
     /** 本轮还能不能点「重练忘记的」（每轮只发起一次）。 */
     canRetryForgot: !extraRound.retried,
   }

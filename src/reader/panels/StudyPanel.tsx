@@ -29,7 +29,8 @@ export default function StudyPanel({ model }: StudyPanelProps) {
     roundTotal,
     extraCount,
     retrying,
-    relearnCount,
+    relearnTotal,
+    relearnRemaining,
     index,
     mode,
     deck,
@@ -185,7 +186,7 @@ export default function StudyPanel({ model }: StudyPanelProps) {
             {retrying ? (
               <StudyRetryProgress index={index} total={queueLength} />
             ) : (
-              <StudyRelearnHint count={relearnCount} />
+              <StudyRelearnHint total={relearnTotal} remaining={relearnRemaining} />
             )}
             {!drillReason && (
               <StudyCardView

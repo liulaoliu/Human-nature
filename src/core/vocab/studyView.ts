@@ -2,21 +2,46 @@ import type { VocabItem, VocabLibrary } from '../../types/document'
 import { canQuizMeaning, isRelearning, needsMeaningCheck } from './review'
 
 /**
- * 一轮队列里有多少个词正在重学（`relearn > 0`）。
+ * 本轮重学进度：共有多少个词在重学、当前卡之后还剩多少个。
  *
- * **只在开轮时算一次**，本轮内冻结——不要在视图里实时重算：
- * `relearn` 是 SRS 的中间态（答对一次可能仍在重学，连续两次答对才退出），
- * 实时重算会让这个数字在你答题过程中自己变小，「本轮有 3 个」忽然变成 2 个，
- * 看起来像弄丢了什么。
+ * **每次渲染按词库最新状态重算**（不做冻结）：
+ * `relearn` 是 SRS 中间态（答对一次仍在重学，连续两次答对才退出），
+ * 开轮冻结的数字在答题过程中会变成谎言——用户明确要求「动态」。
  *
- * 也**不报「还剩 N 个」**：重学词混在整轮队列里，没有「重学这一段」；
- * 剩余量要么按整轮算（会把非重学词也算进去，说谎），要么每卡重扫（分母抖动）。
- * 想报进度请用 `StudyRetryProgress`（那是真有整轮的「重学 / 重练」队列）。
+ * 两个口径上的细节：
+ * - 用**词库最新状态**而不是队列快照：队列是开轮时的快照，判过的词 `relearn` 已经变了；
+ * - **按 id 去重**：同一个词因为加练会在队列里出现多次，只算一个；
+ * - `remaining` 不含当前卡（它已经在练了，说「还剩」会重复计数）。
  */
-export function countRelearning(items: VocabItem[]): number {
-  let n = 0
-  for (const it of items) if (isRelearning(it)) n += 1
-  return n
+export interface RelearnProgress {
+  /** 本轮共有多少个不同的词在重学。 */
+  total: number
+  /** 当前卡之后还有多少个在重学（不含当前卡）。 */
+  remaining: number
+}
+
+export function relearnProgress(
+  queue: readonly VocabItem[] | null | undefined,
+  index: number,
+  items: readonly VocabItem[],
+): RelearnProgress {
+  if (!queue?.length) return { total: 0, remaining: 0 }
+  const latest = new Map(items.map((it) => [it.id, it]))
+  const stateOf = (it: VocabItem) => latest.get(it.id) ?? it
+
+  const relearning = new Set<string>()
+  for (const it of queue) if (isRelearning(stateOf(it))) relearning.add(it.id)
+
+  // 当前卡自己的 id：它在队列里可能因为加练再次出现，但那还是「这一个词」，
+  // 不算进「还剩」——「还剩 N 个」说的是**别的**词。
+  const currentId = queue[Math.max(0, index)]?.id
+
+  const after = new Set<string>()
+  for (let i = Math.max(0, index + 1); i < queue.length; i++) {
+    const it = queue[i]
+    if (it && it.id !== currentId && relearning.has(it.id)) after.add(it.id)
+  }
+  return { total: relearning.size, remaining: after.size }
 }
 
 export interface StudyCardViewParams {

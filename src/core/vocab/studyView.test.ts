@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { countRelearning, studyCardView } from './studyView'
+import { relearnProgress, studyCardView } from './studyView'
 import { createLibrary } from './library'
 import { vocabItem } from '../testFixtures'
 import type { VocabItem } from '../../types/document'
@@ -103,26 +103,40 @@ describe('studyCardView：当前卡与门禁', () => {
   })
 })
 
-describe('countRelearning：本轮有几个词在重学', () => {
+describe('relearnProgress：本轮共有几个在重学 / 当前卡之后还剩几个', () => {
   const relearn = (n: number) => ({ ...vocabItem().reviewState, relearn: n })
+  const item = (id: string, n: number) =>
+    vocabItem({ id, word: id, lemma: id, meaning: id, reviewState: relearn(n) })
 
   it('只数 relearn > 0 的，普通词和新词不算', () => {
-    expect(
-      countRelearning([
-        vocabItem({ id: 'vocab:a', reviewState: relearn(1) }),
-        vocabItem({ id: 'vocab:b', reviewState: relearn(2) }),
-        vocabItem({ id: 'vocab:c' }),
-        vocabItem({ id: 'vocab:d', reviewState: relearn(0) }),
-      ]),
-    ).toBe(2)
+    const queue = [item('a', 1), item('b', 2), item('c', 0), item('d', 0)]
+    expect(relearnProgress(queue, 0, queue)).toEqual({ total: 2, remaining: 1 })
   })
 
-  it('空队列是 0，不是 NaN', () => {
-    expect(countRelearning([])).toBe(0)
+  it('remaining 不含当前卡：当前这张自己也在重学时不算进「还剩」', () => {
+    const queue = [item('a', 1), item('b', 1), item('c', 1)]
+    expect(relearnProgress(queue, 0, queue)).toEqual({ total: 3, remaining: 2 })
+    expect(relearnProgress(queue, 1, queue)).toEqual({ total: 3, remaining: 1 })
+    expect(relearnProgress(queue, 2, queue)).toEqual({ total: 3, remaining: 0 })
   })
 
-  it('全部在重学 = 队列长度', () => {
-    const items = [vocabItem({ id: 'vocab:a', reviewState: relearn(3) }), vocabItem({ id: 'vocab:b', reviewState: relearn(1) })]
-    expect(countRelearning(items)).toBe(items.length)
+  it('按词库最新状态算，不看队列快照（答对退出重学后数字要跟着变）', () => {
+    const snapshot = [item('a', 1), item('b', 1)]
+    // 词库里 a 已经答对两次、relearn 归 0；队列里还是旧快照
+    const latest = [item('a', 0), item('b', 1)]
+    expect(relearnProgress(snapshot, 0, latest)).toEqual({ total: 1, remaining: 1 })
+  })
+
+  it('加练让同一个词在队列里出现多次：按 id 去重，只算一个', () => {
+    const a = item('a', 1)
+    const queue = [a, item('b', 0), a, a]
+    expect(relearnProgress(queue, 0, queue)).toEqual({ total: 1, remaining: 0 })
+  })
+
+  it('空队列 / null / 越界 index：0，不出现 NaN 或负数', () => {
+    expect(relearnProgress([], 0, [])).toEqual({ total: 0, remaining: 0 })
+    expect(relearnProgress(null, 0, [])).toEqual({ total: 0, remaining: 0 })
+    const queue = [item('a', 1)]
+    expect(relearnProgress(queue, 99, queue)).toEqual({ total: 1, remaining: 0 })
   })
 })
