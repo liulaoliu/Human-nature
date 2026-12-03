@@ -114,6 +114,18 @@ describe('buildWritingFeedbackPrompt', () => {
     expect(p).toContain('tense-choice/tense-choice')
     expect(p).toContain('已经改掉的不要再报')
   })
+  it('段落任务要求段落评分；单句仿写不硬套', () => {
+    const paragraph = buildWritingFeedbackPrompt(task, 'I like reading. It helps me relax.')
+    expect(paragraph).toContain('段落评分')
+    expect(paragraph).toContain('"paragraphRubric"')
+    expect(paragraph).toContain('不要写进 issues')
+
+    const sentence = buildWritingFeedbackPrompt(
+      { ...task, task: '用这个结构写一句' },
+      'I ran fast.',
+    )
+    expect(sentence).not.toContain('"paragraphRubric"')
+  })
 })
 
 describe('parseWritingFeedback', () => {
@@ -186,6 +198,41 @@ describe('parseWritingFeedback', () => {
     const parsed = parseWritingFeedbackDetailed(raw, { availablePointIds: new Set(['lp:ok']) })
     expect(parsed?.feedback.recommendations).toEqual([])
     expect(parsed?.dropped.recommendations).toBe(1)
+  })
+  it('解析段落评分；坏评分整块丢弃并计数', () => {
+    const base = {
+      scores: [{ dimension: '语法', score: 8, max: 10 }],
+      issues: [],
+    }
+    const good = parseWritingFeedbackDetailed(
+      JSON.stringify({
+        ...base,
+        paragraphRubric: {
+          scores: {
+            topicFocus: 2,
+            support: 2,
+            specificity: 1,
+            organization: 2,
+            closure: 1,
+          },
+          summary: '补一个具体例子',
+        },
+      }),
+    )
+    expect(good?.feedback.paragraphRubric).toMatchObject({
+      priority: 'specificity',
+      summary: '补一个具体例子',
+    })
+    expect(good?.dropped.paragraphRubric).toBe(0)
+
+    const bad = parseWritingFeedbackDetailed(
+      JSON.stringify({
+        ...base,
+        paragraphRubric: { scores: { topicFocus: 2, support: 4 } },
+      }),
+    )
+    expect(bad?.feedback.paragraphRubric).toBeUndefined()
+    expect(bad?.dropped.paragraphRubric).toBe(1)
   })
   it('没有 scores/issues → null；非法 JSON → null', () => {
     expect(parseWritingFeedback(JSON.stringify({ summary: 'x' }))).toBeNull()
@@ -337,6 +384,17 @@ describe('normalizeWritingRecord：外部数据里的来源只认白名单', () 
     expect(bad.source).toBeUndefined()
     expect(bad.sentenceId).toBeUndefined()
     expect(bad.examId).toBeUndefined()
+  })
+
+  it('历史里的坏段落评分清掉，不让脏 JSON 炸界面', () => {
+    const bad = normalizeWritingRecord({
+      ...base,
+      feedback: {
+        ...base.feedback,
+        paragraphRubric: { scores: { topicFocus: 9 } } as never,
+      },
+    })
+    expect(bad.feedback.paragraphRubric).toBeUndefined()
   })
 })
 

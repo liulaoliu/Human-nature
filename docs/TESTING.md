@@ -903,3 +903,12 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     只在有目标且未全 fixed 时出现；第二稿没验收结果给「重新批改这一稿」，不冒充过关。
     改这块时至少跑 `src/core/writingRevision.test.ts`、`useWriting.test.tsx`、
     `WritingPanel.test.tsx`、`useProductionAttempt.test.tsx` 和 `ProductionPanel.test.tsx`。
+
+81. **段落结构 / 衔接只进 rubric，不进句子级错因**（2026-12-03）。段落级批改让 AI 额外输出
+    `paragraphRubric`（主题 / 支撑 / 具体 / 组织与衔接 / 收束，各 1–3 分）；提示词明确禁止
+    把这些写进 `issues`，否则 AI 会编出无法逐字定位的「段落问题」。五项必须齐全且为 1–3，
+    缺项 / 越界整块丢弃并提示，不拿半套分数渲染；历史里的坏 `paragraphRubric` 由
+    `normalizeWritingRecord` 清掉。是否启用由 `wantsParagraphRubric(task, answer)` 判断：
+    任务明确写段落 / 短文 / 邮件，或文本至少两句且够长；单句仿写不硬套。
+    改这块时至少跑 `src/core/writingRubric.test.ts`、`src/core/writing.test.ts` 和
+    `WritingPanel.test.tsx`。

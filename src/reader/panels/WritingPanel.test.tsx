@@ -28,6 +28,12 @@ const feedback: WritingFeedback = {
       severity: 'must-fix',
     },
   ],
+  paragraphRubric: {
+    scale: '1-3',
+    scores: { topicFocus: 2, support: 2, specificity: 1, organization: 2, closure: 1 },
+    priority: 'specificity',
+    summary: '补一个具体例子',
+  },
   polished: 'I ran fast.',
   summary: '继续加油',
 }
@@ -108,6 +114,9 @@ describe('WritingPanel：任务与批改', () => {
     expect(screen.getByText('评分：语法(1)')).toBeTruthy()
     expect(screen.getByText('得分：8/10')).toBeTruthy()
     expect(screen.getByText(/语法：8\/10 — 不错/)).toBeTruthy()
+    expect(screen.getByText('段落评分（1–3）')).toBeTruthy()
+    expect(screen.getByText('组织与衔接 2/3')).toBeTruthy()
+    expect(screen.getByText(/优先：具体/)).toBeTruthy()
     expect(screen.getByText('I runned')).toBeTruthy()
     expect(screen.getByText('I ran', { selector: '.ok' })).toBeTruthy()
     expect(screen.getByText(/改写示范/)).toBeTruthy()

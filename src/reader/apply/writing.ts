@@ -75,5 +75,6 @@ export function applyWritingFeedback(ctx: ApplyContext): ApplyOutcome {
     report.push(`已忽略 ${dropped.issues} 条无法定位的问题、${dropped.recommendations} 条无效语言点`)
   }
   if (dropped.inferred) report.push(`${dropped.inferred} 条缺 rule/key，已自动归类`)
+  if (dropped.paragraphRubric) report.push('段落评分不完整，已忽略')
   return { report, missing: null, ok: true }
 }

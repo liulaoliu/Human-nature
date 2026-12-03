@@ -13,11 +13,18 @@
  * `tools/backfill-writing-v2.mjs` 一次性回填，不做长期双读。
  *
  * 第二稿起可额外带 `checks`（闭环验收），解析与过关规则见 `core/writingRevision.ts`；
- * 它挂在 `WritingFeedback.verification` 上，旧记录没有该字段照常显示。
+ * 段落级批改可额外带 `paragraphRubric`（段落结构 / 衔接只评分，不进句子级 issue），
+ * 规则与解析见 `core/writingRubric.ts`。它们都挂在 `WritingFeedback` 上，旧记录没有也照常显示。
  */
 
 import { dayKeyLocal } from './activity'
 import { buildRevisionCheckInstruction, normalizeRevisionTargets, WRITING_LOOP_POLICY } from './writingRevision'
+import {
+  paragraphRubricPrompt,
+  parseParagraphRubric,
+  wantsParagraphRubric,
+  type ParagraphRubric,
+} from './writingRubric'
 import {
   classifyLegacyIssue,
   isWritingIssueKey,
@@ -141,6 +148,8 @@ export interface WritingFeedback {
   max: number
   issues: WritingIssue[]
   recommendations?: WritingRecommendation[]
+  /** 段落整体评分（1–3）；只有段落级任务 / 长文本才有，旧记录没有 */
+  paragraphRubric?: ParagraphRubric
   polished?: string
   summary?: string
   /** 第二稿起：上一轮目标问题在这稿里的验收结果（旧记录没有） */
@@ -248,6 +257,8 @@ export interface WritingFeedbackPromptOptions {
   >
   /** 第二稿：本轮只盯的目标问题；给了就要求 AI 额外输出 checks */
   previousTargets?: ReadonlyArray<RevisionTarget>
+  /** 是否要段落评分；不传时按任务 / 文本长度自动判断 */
+  paragraphRubric?: boolean
 }
 
 /** 批改提示词：给定任务与评分标准 + 学生作答，要求严格批改。 */
@@ -287,6 +298,8 @@ export function buildWritingFeedbackPrompt(
           '',
         ]
       : []
+  const useParagraphRubric = options.paragraphRubric ?? wantsParagraphRubric(task.task, userText)
+  const paragraphBlock = useParagraphRubric ? [paragraphRubricPrompt(), ''] : []
   return [
     '你是严格的英语写作批改老师。请批改下面这篇仿写。**就事论事，不要客套、不要泛泛鼓励。**',
     '',
@@ -308,6 +321,7 @@ export function buildWritingFeedbackPrompt(
     '评分标准：',
     rubric,
     '',
+    ...paragraphBlock,
     '任务：',
     task.task,
     // 拷打造句没有范句，只写「要求用上」；旧题面输出保持原样。
@@ -325,6 +339,9 @@ export function buildWritingFeedbackPrompt(
     '{"version":2,"scores":[{"dimension":"语法准确","score":32,"max":40,"comment":"..."}],"total":82,"max":100,',
     '"issues":[{"original":"学生原文片段","suggestion":"正确写法","reason":"为什么错","rule":"chunk-sense","key":"chunk-come-to-an-end","severity":"must-fix"}],',
     '"recommendations":[{"kind":"chunk","point":"come to an end","zh":"结束","why":"你这次把 an end to 当成了独立词块","example":"The meeting came to an end.","priority":1,"from":"error","issueKey":"chunk-come-to-an-end"}],',
+    useParagraphRubric
+      ? '"paragraphRubric":{"scores":{"topicFocus":2,"support":2,"specificity":1,"organization":2,"closure":1},"summary":"最该补一个具体例子"},'
+      : '',
     previousTargets.length
       ? '"checks":[{"id":"t1","status":"fixed","quote":"新稿里逐字出现的改好句子"}],'
       : '',
@@ -339,6 +356,8 @@ export interface WritingFeedbackDropped {
   recommendations: number
   /** 缺 rule/key、由启发式补全的条数（不是丢弃，但要在界面提示） */
   inferred: number
+  /** 段落评分缺项 / 越界被整块丢弃的次数 */
+  paragraphRubric: number
   reasons: string[]
 }
 
@@ -439,7 +458,13 @@ export function parseWritingFeedbackDetailed(
   }
   if (!obj || typeof obj !== 'object') return null
   const o = obj as Record<string, unknown>
-  const dropped: WritingFeedbackDropped = { issues: 0, recommendations: 0, inferred: 0, reasons: [] }
+  const dropped: WritingFeedbackDropped = {
+    issues: 0,
+    recommendations: 0,
+    inferred: 0,
+    paragraphRubric: 0,
+    reasons: [],
+  }
   const scores: WritingScore[] = []
   if (Array.isArray(o.scores)) {
     for (const s of o.scores) {
@@ -530,6 +555,11 @@ export function parseWritingFeedbackDetailed(
       if (recommendations.length >= 5) break
     }
   }
+  const paragraphRubric = parseParagraphRubric(o.paragraphRubric)
+  if (o.paragraphRubric !== undefined && !paragraphRubric) {
+    dropped.paragraphRubric++
+    dropped.reasons.push('段落评分缺项 / 分数不在 1–3，已忽略')
+  }
   if (!scores.length && !issues.length) return null
   const total = asNumber(o.total) || scores.reduce((a, s) => a + s.score, 0)
   const max = asNumber(o.max) || scores.reduce((a, s) => a + s.max, 0)
@@ -542,6 +572,7 @@ export function parseWritingFeedbackDetailed(
       max,
       issues,
       recommendations,
+      ...(paragraphRubric ? { paragraphRubric } : {}),
       polished: asString(o.polished) || undefined,
       summary: asString(o.summary) || undefined,
     },
@@ -620,8 +651,22 @@ export function normalizeWritingRecord(rec: WritingRecord): WritingRecord {
   const id = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
   const sentenceId = id(rec.sentenceId)
   const examId = id(rec.examId)
+  const rawFeedback: unknown = rec.feedback
+  const rawRubric =
+    rawFeedback && typeof rawFeedback === 'object' && !Array.isArray(rawFeedback)
+      ? (rawFeedback as Record<string, unknown>).paragraphRubric
+      : undefined
+  const paragraphRubric = parseParagraphRubric(rawRubric)
+  const feedback =
+    rawRubric === undefined
+      ? rec.feedback
+      : {
+          ...rec.feedback,
+          ...(paragraphRubric ? { paragraphRubric } : { paragraphRubric: undefined }),
+        }
   return {
     ...rec,
+    feedback,
     ...(source ? { source } : { source: undefined }),
     ...(sentenceId ? { sentenceId } : { sentenceId: undefined }),
     ...(examId ? { examId } : { examId: undefined }),

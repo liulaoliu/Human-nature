@@ -1,4 +1,5 @@
 import type { WritingFeedback, WritingIssue } from '../../../core/writing'
+import { PARAGRAPH_RUBRIC_DIMENSIONS, parseParagraphRubric } from '../../../core/writingRubric'
 
 /** 仿写批改的统一展示；整课考试和单句仿写共用。 */
 export default function GoldenFeedback({
@@ -12,6 +13,10 @@ export default function GoldenFeedback({
   issues?: readonly WritingIssue[]
 }) {
   const list = issues ?? feedback.issues
+  const rubric = parseParagraphRubric(feedback.paragraphRubric)
+  const priority = rubric
+    ? PARAGRAPH_RUBRIC_DIMENSIONS.find((d) => d.key === rubric.priority)
+    : undefined
   return (
     <div className="write-feedback">
       <div className="muted">得分：{feedback.total}/{feedback.max}</div>
@@ -21,6 +26,27 @@ export default function GoldenFeedback({
           {s.comment ? ` — ${s.comment}` : ''}
         </div>
       ))}
+      {rubric && (
+        <div className="write-paragraph-rubric">
+          <div className="muted">段落评分（1–3）</div>
+          <div className="write-rubric-list">
+            {PARAGRAPH_RUBRIC_DIMENSIONS.map((dimension) => (
+              <span
+                key={dimension.key}
+                className={dimension.key === rubric.priority ? 'write-rubric-priority' : undefined}
+              >
+                {dimension.label} {rubric.scores[dimension.key]}/3
+              </span>
+            ))}
+          </div>
+          {priority && (
+            <div className="muted">
+              优先：{priority.label}
+              {rubric.summary ? ` — ${rubric.summary}` : ''}
+            </div>
+          )}
+        </div>
+      )}
       {list.length > 0 && (
         <ul className="write-issues">
           {list.map((is, i) => (

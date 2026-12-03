@@ -215,6 +215,22 @@
 .write-issues { margin: 8px 0 8px 18px; }
 .write-issues .bad { color: var(--red); text-decoration: line-through; }
 .write-issues .ok { color: var(--green); }
+.write-paragraph-rubric {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+}
+.write-rubric-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 4px 0;
+}
+.write-rubric-priority {
+  color: var(--red);
+  font-weight: 600;
+}
 .write-polished { margin-top: 8px; }
 .write-history { margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 10px; }
 .write-history-bar { justify-content: flex-start; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
