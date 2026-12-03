@@ -3,8 +3,8 @@ import { join } from 'node:path'
 
 /**
  * 服务子进程命令：
- *   dev（默认）= 实时开发服务器（Vite，HMR）。AI/人改代码即时生效，同端口同数据。
- *   static     = 构建产物静态服务（dist/，不会热更新，适合不想被打扰时）。
+ *   static（默认）= 构建产物静态服务（dist/，5173 常驻 prod 用这个）。
+ *   dev          = 实时开发服务器（Vite，HMR）。只用于临时排查；日常开发走 5174 的 dev.cmd。
  */
 export interface ChildSpec {
   cmd: string
@@ -25,9 +25,9 @@ export function loadMode(root: string): string {
   if (process.env.SERVE_MODE === 'dev') return 'dev'
   try {
     const c = JSON.parse(readFileSync(join(root, 'config.json'), 'utf8')) as { mode?: unknown }
-    if (c.mode === 'static') return 'static'
+    if (c.mode === 'static' || c.mode === 'dev') return c.mode
   } catch {
     // ignore
   }
-  return 'dev'
+  return 'static'
 }

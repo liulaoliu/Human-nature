@@ -1,4 +1,4 @@
 {
   "port": 5173,
-  "mode": "dev"
+  "mode": "static"
 }

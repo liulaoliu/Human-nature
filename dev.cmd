@@ -25,12 +25,12 @@ set "WT="
 where wt.exe >nul 2>nul && set "WT=wt.exe"
 if not defined WT if exist "%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe" set "WT=%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe"
 
-rem `cmd /k` keeps the window open after the server exits, so a failure
-rem (e.g. port 5174 already in use) stays readable instead of vanishing.
+rem `cmd /k` keeps the window open after the process exits, so a failure
+rem stays readable instead of vanishing. dev-all also starts/keeps the 5173 prod service.
 if defined WT (
-  start "" "%WT%" -d "%DIR%" cmd /k npm run dev:5174
+  start "" "%WT%" -d "%DIR%" cmd /k node tools/dev-all.mjs
 ) else (
   echo Windows Terminal not found - using a plain command window instead.
-  start "" cmd /k npm run dev:5174
+  start "" cmd /k node tools/dev-all.mjs
 )
 exit /b 0

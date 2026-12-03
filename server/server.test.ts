@@ -518,8 +518,8 @@ describe('mode.resolveChild / loadMode', () => {
     const entry = c.args[0] ?? ''
     expect(entry.includes('vite') || entry.endsWith('appServer.ts')).toBe(true)
   })
-  it('默认模式是 dev', () => {
-    expect(loadMode(resolve('.'))).toBe('dev')
+  it('默认模式是 static（5173 常驻 prod）', () => {
+    expect(loadMode(resolve('.'))).toBe('static')
   })
 })
 
