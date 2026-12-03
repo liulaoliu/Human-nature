@@ -621,13 +621,14 @@ curl -s -o /dev/null -w "%{time_total}s\n" http://localhost:5173/reader      # d
 curl -s -H 'Accept-Encoding: gzip' -o /dev/null -w "%{size_download}B %{time_total}s\n" <bundle>  # 生产
 ```
 
-已经落地的四条（都是实测数字，不是"应该会快"）：
+已经落地的五条（都是实测数字，不是"应该会快"）：
 
 | 做法 | 为什么 |
 |---|---|
 | **HTML 里的骨架屏**（`index.html` 内联，按 `data-entry` 只在 `/reader*` 显示） | JS 下载/解析期间有轮廓，不是白屏。`createRoot().render()` 会清空容器，不用手动移除 |
 | **水合先于挂载**（`ReaderRoot`） | 学习记录以 SQLite 为准：先把服务端记录落进 localStorage，再挂 `ReaderApp`。旧做法「本地有记录就立刻画、后台水合」会让 React state 用旧缓存初始化，随后一改就反过来盖掉服务端更新。本地服务正常时只多几十毫秒；静态部署 health 很快失败；最坏等 3s 也先画 |
-| **面板 `lazy()`**（`ReaderOverlaysHost`） | 8 个浮层首屏不加载。dev 少 17 个模块 / 1.4MB，生产首屏 chunk 637KB → 586KB |
+| **面板 `lazy()`**（`ReaderOverlaysHost` / 会话宿主 / 金句 / 新建） | 8 个浮层首屏不加载；2026-12-03 起 `SessionHost` / `GoldenPanel` / `Composer` 也按需加载。生产 `ReaderRoot` 883 → 453KB，500KB 警告消失 |
+| **稳定 chunk**（`vite.config.ts` 的 `manualChunks`） | React 与 `src/core` 单独成 chunk：改阅读页 UI 时这两块哈希不变，用户只重下业务 chunk。首屏 4 个 JS chunk 共约 923KB / gzip 321KB |
 | **dev `server.warmup.clientFiles`** | 启动时把首屏模块先转译好，避免第一次打开时 200+ 模块、最深 7 层的 transform 瀑布 |
 
 **dev 与生产差多少**（2026-10-23 实测）：
@@ -635,13 +636,13 @@ curl -s -H 'Accept-Encoding: gzip' -o /dev/null -w "%{size_download}B %{time_tot
 | | 首屏要拿的东西 |
 |---|---|
 | dev（vite） | **219 个模块**，独立请求，import 瀑布最深 7 层 |
-| 生产（`npm run app`） | **1 个 chunk 586KB → gzip 203KB** + 一个 css |
+| 生产（`npm run app`） | **4 个首屏 JS chunk 共约 923KB → gzip 321KB** + 一个 css；`ReaderRoot` 单块 453KB，已低于 500KB 警告线 |
 
 所以「首屏还是慢」先确认跑的是哪个：日常开发用 `npm run dev`（有 HMR，慢是 vite 的固有代价），
 要看真实体感用 **`npm run app`**（build + 起生产服务，同一个 5173 端口）。
 
 ⚠️ `server/httpApp.ts` 的静态服务现在会 **gzip 文本资源**（js/css/html/json/tsv，>1KB，
-按 mtime+size 缓存结果）。这个以前是缺的 —— 586KB 的 bundle 一直明文发。
+按 mtime+size 缓存结果）。这个以前是缺的 —— 首屏几百 KB 的 JS 一直明文发。
 
 ## 三·九、状态与边界：先问归属，再谈工具
 

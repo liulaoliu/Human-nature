@@ -180,6 +180,25 @@
 
 ---
 
+## 14. 首屏 883KB：会话面板其实没打开（2026-12-03）
+
+- **症状**：`npm run build` 报 `ReaderRoot` **882.93 kB** 超过 500 kB；点开阅读页要等整组背词 / 考试 / 写作面板下载完，虽然用户可能只是看文章。
+- **根因**：
+  1. `ReaderBodyZone` 顶层 `import SessionHost`，而 `SessionHost` 又静态 import 了所有会话面板；即使 `sessionActive` 为 false，这组代码也在首屏 chunk 里。
+  2. `GoldenPanel`（金句课）和 `Composer`（新建文章）同样顶层 import，只在用户点开时才用。
+  3. React、`src/core` 和阅读页 UI 混在入口/业务 chunk 里，改一次 UI 就要重下整包。
+- **修法**：
+  1. `SessionHost` / `GoldenPanel` / `Composer` 改 `lazy()`；`SessionHost` 用纯函数 `hasActiveSession()` 判定，没有会话时**不挂载**，所以连 chunk 都不请求。
+  2. `vite.config.ts` 加 `manualChunks`：React 归 `vendor-react`，`src/core` 归 `app-core`；`pdfjs` / `jszip` 仍按需加载，不塞进首屏。
+  3. `hasActiveSession()` 单独放 `src/reader/screen/sessionActive.ts` 并单测，避免「面板条件」和「是否加载」两份判断走偏。
+- **结果**：`ReaderRoot` **882.93 → 452.70 kB**；`SessionHost` 93.58 kB、`GoldenPanel` 53.62 kB、`Composer` 1.99 kB 变成按需 chunk。首屏 4 个 JS chunk 共约 **923 kB / gzip 321 kB**（原入口 + ReaderRoot 约 1066 kB），500 kB 警告消失；React 与 core 的哈希不再随阅读页 UI 改动。
+- **教训**：
+  1. 路由级 `lazy()` 只解决「没进这个页面」，解决不了「进了页面但没打开这个功能」；**大功能块要条件挂载 + `lazy()`**。
+  2. 稳定域（React / `core`）和易变 UI 分开 chunk，缓存收益比继续硬拆业务组件更实际。
+  3. 纯判定抽到函数并单测，别让「是否渲染」和「渲染谁」各写一套条件。
+
+---
+
 ## 一句话总结
 
 > **交互热路径上，绝不允许出现随「词库规模 × 文档规模」增长的计算；派生计算要分层（随文档变 / 随词库变），大集合先索引成 `Set`/`Map`；重资产走静态服务，不进 bundle。**
