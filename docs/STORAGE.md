@@ -61,6 +61,8 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
 页面启动
   ├ GET /api/store/health 通
   │    ├ GET /api/store/vocab|articles → 用 SQLite（vocab 响应带 updatedAt，写回时作乐观锁的 base）
+  │    ├ GET /api/store/books → 书目录 + 每本文章数（不读文章 payload）
+  │    ├ GET /api/store/articles/meta?book=&cursor=&limit= → 目录分页（同样不读 payload）
   │    ├ 服务端空库 → 把 IndexedDB 里的旧数据迁上去（if-empty，事务内检查）
   │    ├ PUT /api/store/vocab 带 X-Vocab-Base → 版本对不上返回 409（不覆盖，提示刷新）
   │    └ 每次写 SQLite 成功 → 顺手镜像一份 IndexedDB（本机备份）
@@ -69,6 +71,14 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
 ```
 
 - 迁移是**一次性、自动**的：服务端空库才把 IndexedDB 旧数据迁上去。
+- **目录分页**（2026-12-03）：`GET /articles/meta` 支持 `book` / `cursor` / `limit`，
+  默认 `limit=100`、上限 500；`book` 三态 —— 不带 = 全部、`book=`（空串）= 未归书的「单篇」、
+  有值 = 那一本。游标是 `{ at, title, id }` 的 base64url，服务端走 keyset
+  （`COALESCE(created_at, updated_at), title, id`）而不是 OFFSET，边上边翻不会跳条。
+  **坏游标服务端回 400**；客户端遇到坏游标才降级成第一页（不白屏）。
+  `GET /books` 用 `GROUP BY NULLIF(TRIM(COALESCE(book,'')),'')` 一次算出书目录与每本计数。
+  离线时同一套游标由 `core/articleMetaPaging.ts` 的 `pageMeta` 在内存里算，
+  两边口径由 `core/articleMetaPaging.contract.test.ts` 钉死。
 - 服务端有值也不代表它最新：`HybridVocabRepo` 只在**服务端写失败/服务不可用**时给 IndexedDB
   镜像置 `vocab:dirty`（v3 的 `meta` store）。`load()` 看到脏标记才以本地为准，不会静默用
   服务端旧版把离线改动顶掉；正常镜像（只是成功保存后的副本）一律用服务端。下一次保存会带
