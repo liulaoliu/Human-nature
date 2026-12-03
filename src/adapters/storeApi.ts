@@ -43,13 +43,63 @@ function timeoutSignal(ms: number): AbortSignal | undefined {
   return undefined
 }
 
+/**
+ * 首屏预取（index.html 在模块下载期间就发出）：
+ *   `window.__storePrefetch[fullPath] = Promise<Response | null>`
+ *
+ * 只消费一次；非 GET 或没预取时保持原来的 fetch 路径。键必须与 index.html 完全一致。
+ */
+type PrefetchMap = Record<string, Promise<Response | null>>
+
+function takePrefetched(fullPath: string): Promise<Response | null> | null {
+  const g = globalThis as { __storePrefetch?: PrefetchMap }
+  const map = g.__storePrefetch
+  if (!map || !Object.prototype.hasOwnProperty.call(map, fullPath)) return null
+  const pending = map[fullPath] ?? null
+  delete map[fullPath]
+  return pending
+}
+
+/** 让预取也受调用方超时控制（预取 fetch 本身没带 signal，不能被某个调用方 abort）。 */
+function awaitWithSignal<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return pending
+  if (signal.aborted) return Promise.reject(new Error('请求已取消'))
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener('abort', onAbort)
+    const onAbort = () => {
+      cleanup()
+      reject(new Error('请求超时'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    pending.then(
+      (value) => {
+        cleanup()
+        resolve(value)
+      },
+      (e) => {
+        cleanup()
+        reject(e)
+      },
+    )
+  })
+}
+
 /** 服务端 SQLite 是否可用；不可用（静态部署 / Node 太老 / 服务挂了）返回 false。 */
 export async function storeHealth(fetchImpl?: FetchLike, timeoutMs = 600): Promise<boolean> {
   const f = resolveFetch(fetchImpl)
   if (!f) return false
   const signal = timeoutSignal(timeoutMs)
+  let res: Response | null = null
   try {
-    const res = await f('/api/store/health', { cache: 'no-store', signal })
+    const pending = takePrefetched('/api/store/health')
+    if (pending) {
+      try {
+        res = await awaitWithSignal(pending, signal)
+      } catch {
+        res = null
+      }
+    }
+    if (!res) res = await f('/api/store/health', { cache: 'no-store', signal })
     if (!res.ok) return false
     const data = (await res.json()) as { ok?: boolean }
     return data?.ok === true
@@ -68,17 +118,32 @@ export async function storeRequest<T>(
   const f = resolveFetch(fetchImpl)
   if (!f) throw new StoreUnavailableError('当前环境没有 fetch')
   const signal = init.signal ?? timeoutSignal(timeoutMs)
-  let res: Response
+  const fullPath = `/api/store${path}`
+  const method = (init.method ?? 'GET').toUpperCase()
+  let res: Response | null = null
   try {
-    res = await f(`/api/store${path}`, {
-      ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(init.headers ?? {}),
-      },
-      cache: 'no-store',
-      signal,
-    })
+    if (method === 'GET') {
+      const pending = takePrefetched(fullPath)
+      if (pending) {
+        try {
+          res = await awaitWithSignal(pending, signal)
+        } catch {
+          // 预取失败（服务没起 / 页面预取被浏览器取消）：回退到正常请求。
+          res = null
+        }
+      }
+    }
+    if (!res) {
+      res = await f(fullPath, {
+        ...init,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(init.headers ?? {}),
+        },
+        cache: 'no-store',
+        signal,
+      })
+    }
   } catch (e) {
     throw new StoreUnavailableError(e instanceof Error ? e.message : '存储服务不可用')
   }

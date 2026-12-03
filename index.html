@@ -16,6 +16,22 @@
       }
       var p = location.pathname
       document.documentElement.dataset.entry = p === '/reader' || p.indexOf('/reader/') === 0 ? 'reader' : 'app'
+      // 首屏数据预取：模块图还在下载/解析时就把两条**轻量**请求发出去，
+      // React 挂载后由 src/adapters/storeApi.ts 直接消费，不再从 0 开始等。
+      // 不预取 3.9MB 的文章列表：它会和 390 个模块请求抢 HTTP 连接，实测反而更慢；
+      // 词库 20MB+ 同理，仍按需加载。键必须与 storeApi.ts 的 `/api/store${path}` 完全一致。
+      try {
+        if (typeof fetch === 'function') {
+          var storePrefetch = (window.__storePrefetch = Object.create(null))
+          var prefetchUrls = ['/api/store/health', '/api/store/learning']
+          for (var i = 0; i < prefetchUrls.length; i++) {
+            var url = prefetchUrls[i]
+            storePrefetch[url] = fetch(url, { cache: 'no-store' }).catch(function () { return null })
+          }
+        }
+      } catch (e) {
+        // 预取失败不影响正常加载；适配层会回退到自己的 fetch。
+      }
     </script>
     <style>
       /* 首屏骨架。JS 还在下载/解析时先给个轮廓，别让人对着白屏等。
