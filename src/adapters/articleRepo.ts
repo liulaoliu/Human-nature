@@ -172,6 +172,11 @@ function sortArticles(list: SavedArticle[]): SavedArticle[] {
  */
 export class HybridArticleRepo implements ArticleRepoPort {
   private readonly hybrid = new HybridMode(() => storeHealth())
+  /** 本次启动 list() 刚拿到的服务端列表，供紧接着的 reconcile 复用，避免再拉一遍全量。 */
+  private serverList: SavedArticle[] | null = null
+  private serverListAt = 0
+  /** 缓存只用于「list 后紧接对账」的启动窗口；太久就重新拉，别拿旧版本当真。 */
+  private static readonly SERVER_LIST_TTL_MS = 10_000
 
   constructor(private readonly local: LocalArticleRepo = createLocalArticleRepo()) {}
 
@@ -200,8 +205,15 @@ export class HybridArticleRepo implements ArticleRepoPort {
   async reconcile(): Promise<void> {
     if (!(await this.useSqlite())) return
     try {
-      const r = await storeRequest<{ articles: SavedArticle[] }>('/articles')
-      const serverById = new Map(r.articles.map((a) => [a.id, a]))
+      // 启动链是 list() → idle reconcile()。list 刚拉过整库，这里直接复用；
+      // 否则同一份 3.9MB 会立刻再下一次（Lighthouse 的 TBT/流量都算双份）。
+      const cached =
+        this.serverList && Date.now() - this.serverListAt <= HybridArticleRepo.SERVER_LIST_TTL_MS
+          ? this.serverList
+          : null
+      this.serverList = null
+      const articles = cached ?? (await storeRequest<{ articles: SavedArticle[] }>('/articles')).articles
+      const serverById = new Map(articles.map((a) => [a.id, a]))
       const localAll = await this.local.list()
       const localById = new Map(localAll.map((a) => [a.id, a]))
       const syncById = new Map((await this.local.listSync()).map((m) => [m.id, m]))
@@ -274,6 +286,8 @@ export class HybridArticleRepo implements ArticleRepoPort {
     if (await this.useSqlite()) {
       try {
         const r = await storeRequest<{ articles: SavedArticle[] }>('/articles')
+        this.serverList = r.articles
+        this.serverListAt = Date.now()
         const byId = new Map(r.articles.map((a) => [a.id, a]))
         const syncById = new Map((await this.local.listSync()).map((m) => [m.id, m]))
         // 删除失败/离线留下的墓碑：服务端还没删掉，也不能先放回列表。

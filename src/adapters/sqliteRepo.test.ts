@@ -232,6 +232,21 @@ describe('HybridArticleRepo：SQLite 优先，IndexedDB 兜底', () => {
     expect(calls.some((c) => c.init?.method === 'PUT')).toBe(false)
   })
 
+  it('list 后紧接 reconcile 复用同一份服务端列表，不再拉第二次整库', async () => {
+    const local = new MemoryArticleRepo()
+    const calls = mockStore({
+      '/api/store/health': () => jsonResponse({ ok: true }),
+      '/api/store/articles': () => jsonResponse({ ok: true, articles: [article('a1')] }),
+    })
+
+    const repo = new HybridArticleRepo(local)
+    await repo.list()
+    await repo.reconcile()
+
+    expect(calls.filter((c) => c.path === '/api/store/articles').length).toBe(1)
+    expect((await local.get('a1'))?.id).toBe('a1')
+  })
+
   it('保存 / 删除同时写 SQLite 与 IndexedDB 镜像', async () => {
     const local = new MemoryArticleRepo()
     const calls = mockStore({
