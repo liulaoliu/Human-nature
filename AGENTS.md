@@ -20,6 +20,9 @@
   没有 heredoc（写 commit message 只能落文件再 `git commit -F`）、`npm` 直接调会被执行策略拦（得 `cmd /c "npm …"`）。
   PowerShell 只在要 Windows 原生能力时用（进程 / 服务 / 环境变量 / 符号链接）。
   **文本编辑一律走 read/edit/write 工具**，不要用 shell 做文本往返（中文源码、含引号的 JSON 会被改坏）。
+- **端口约定**：**5173 是常驻 prod 服务**（`启动服务.cmd` / `npm run serve`），
+  开发用 `dev.cmd` / `npm run dev:5174`。不要把 `npm run dev` 直接起在 5173，
+  否则会顶掉常驻服务；5174 是独立 origin，IndexedDB 录音/本地偏好不和 5173 共享。
 - **命令有硬超时**：前台默认 2 分钟、上限 10 分钟，超时**自动转后台**（不杀进程）。
   构建 / 全量测试 / 批量 AI 一律用后台任务启动，收到完成通知再汇报；命令里不写 `sleep` 轮询。
 - **沙箱限制**（跟普通终端最大的差别）：
