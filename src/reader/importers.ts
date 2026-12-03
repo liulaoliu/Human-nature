@@ -93,6 +93,42 @@ export function htmlToText(html: string): { title: string; text: string } {
   return { title, text }
 }
 
+/** 只取正文块（TE 的 EPUB 把文章拆成 _split_000/_split_001，标题在 h1，别重复塞进正文）。 */
+function articleBlocks(doc: Document): string[] {
+  return [...doc.querySelectorAll('p,h2,h3,li,blockquote')]
+    .filter((el) => !el.classList.contains('te_article_rubric') && !el.classList.contains('te_article_datepublished'))
+    .map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+}
+
+/** 去掉 Calibre 的 `_split_001` 后缀，同一篇文章的分块归到一组。 */
+function splitKey(href: string): string {
+  return href.replace(/_split_\d+(?=\.[^./]+$)/, '')
+}
+
+/** TE / Calibre EPUB：按 split 分组，取带 te_article_title 的那一块做标题。 */
+function teChapters(parts: { href: string; doc: Document }[]): { title: string; text: string }[] {
+  const groups = new Map<string, { href: string; doc: Document }[]>()
+  for (const part of parts) {
+    const key = splitKey(part.href)
+    const group = groups.get(key)
+    if (group) group.push(part)
+    else groups.set(key, [part])
+  }
+  const out: { title: string; text: string }[] = []
+  for (const group of groups.values()) {
+    const start = group.findIndex((p) => p.doc.querySelector('.te_article_title'))
+    if (start < 0) continue
+    const title = (group[start].doc.querySelector('.te_article_title')?.textContent ?? '').replace(/\s+/g, ' ').trim()
+    if (!title) continue
+    const blocks = group.slice(start).flatMap((p) => articleBlocks(p.doc))
+    const text = blocks.join('\n\n').trim()
+    if (!text) continue
+    out.push({ title, text })
+  }
+  return out
+}
+
 /** 解析 OPF 的 spine + manifest，得到按阅读顺序的章节文件。 */
 export function parseOpf(opf: string, opfPath: string): string[] {
   const doc = new DOMParser().parseFromString(opf, 'application/xml')
@@ -127,12 +163,17 @@ export async function extractEpub(file: File): Promise<{ title: string; text: st
       .filter((n) => /\.(x?html?|xhtml)$/i.test(n))
       .sort()
   }
-  const out: { title: string; text: string }[] = []
+  const parts: { href: string; doc: Document }[] = []
   for (const href of hrefs) {
     const raw = await zip.file(href)?.async('string')
     if (!raw) continue
-    const { title, text } = htmlToText(raw)
-    if (text.trim()) out.push({ title, text })
+    parts.push({ href, doc: new DOMParser().parseFromString(raw, 'text/html') })
   }
-  return out
+  // TE 的 Calibre EPUB：文章被拆成 `*_split_000`（只有栏目名）和 `*_split_001`（标题+正文）。
+  // 如果按 spine 直接一章一条，会生成一堆只有“The world this week”的垃圾篇。
+  if (parts.some((p) => p.doc.querySelector('.te_article_title'))) return teChapters(parts)
+  return parts
+    .map(({ doc }) => htmlToText(doc.documentElement.outerHTML))
+    .filter((ch) => ch.text.trim())
 }
+
