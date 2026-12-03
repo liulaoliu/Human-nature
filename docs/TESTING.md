@@ -891,3 +891,13 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     `languagePointsOf`、`langPointKeyAndKind` 与加载迁移
     `repairLanguageKinds` 共用这一条口径；迁移会同时修 `lemma` / `id` / `langPointId`，
     并按篇条目跟着改名。
+
+80. **写作闭环的「过关」不能靠 AI 说改好了**（2026-12-03）。第二稿批改让 AI 额外输出
+    `checks[]`，但 `fixed` 必须逐字引用新稿里出现的句子；quote 不在新稿、或原样引用上一稿
+    的错误片段，一律降成 `unknown`。AI 漏返回 / 返回坏 id 时由 `missingRevisionChecks`
+    统一标待确认，**绝不默认过关**。过关判定只看 `nextWritingLoopAction`：目标全 fixed 才
+    `next`；还有 remaining 且未到 3 稿 → `rewrite`；到上限 → `close`；有 unknown → `verify`。
+    首稿没有目标问题（issues 为空）可以直接下一题，不再强制空改一稿。
+    验收结果挂在 `feedback.verification` 里随 `writing_records` 存，不开新表；旧记录没有该字段
+    仍按原批改展示。改这块时至少跑 `src/core/writingRevision.test.ts`、
+    `useProductionAttempt.test.tsx` 和 `ProductionPanel.test.tsx`。

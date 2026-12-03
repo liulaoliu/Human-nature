@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { ProductionTarget } from './production'
+import type { RevisionTarget } from './writing'
 import {
   buildProductionFeedbackPrompt,
   buildProductionPackPrompt,
   buildTopicPackPrompt,
   makeProductionTask,
+  parseProductionFeedback,
   parseProductionPack,
   skippedProductionFeedback,
   validateProductionPack,
@@ -58,6 +60,71 @@ describe('productionPrompts：出题 / 解析 / 批改契约', () => {
     expect(task.sessionId).toBe('s1')
     expect(task.rubric[0].dimension).toBe('英文原意')
     expect(buildProductionFeedbackPrompt(task, '你好')).toContain('英译中')
+  })
+
+  it('第二稿批改带目标验收：提示词要 checks，解析结果挂 verification', () => {
+    const task = makeProductionTask(
+      { id: 'p1', zh: '说明进度', goal: '汇报', targets: [], reference: 'I follow up.' },
+      '工作沟通',
+      'full',
+      's1',
+    )
+    const previousTargets: RevisionTarget[] = [
+      {
+        id: 't1',
+        key: 'preposition-collocation',
+        rule: 'preposition-collocation',
+        original: 'I follow up this.',
+        suggestion: 'I follow up on this.',
+        severity: 'must-fix',
+      },
+    ]
+    const prompt = buildProductionFeedbackPrompt(task, 'I follow up on this.', {
+      previousTargets,
+    })
+    expect(prompt).toContain('[t1]')
+    expect(prompt).toContain('"checks"')
+    expect(prompt).toContain('只验收这几条')
+
+    const parsed = parseProductionFeedback(
+      JSON.stringify({
+        version: 2,
+        scores: [{ dimension: '表达', score: 38, max: 40 }],
+        total: 38,
+        max: 40,
+        issues: [],
+        checks: [{ id: 't1', status: 'fixed', quote: 'I follow up on this.' }],
+        summary: '改好了。',
+      }),
+      'I follow up on this.',
+      previousTargets,
+    )
+    expect(parsed?.feedback.verification?.checks[0].status).toBe('fixed')
+  })
+
+  it('第二稿 AI 没给 checks：统一标待确认，不默认过关', () => {
+    const previousTargets: RevisionTarget[] = [
+      {
+        id: 't1',
+        key: 'preposition-collocation',
+        rule: 'preposition-collocation',
+        original: 'I follow up this.',
+        suggestion: 'I follow up on this.',
+        severity: 'must-fix',
+      },
+    ]
+    const parsed = parseProductionFeedback(
+      JSON.stringify({
+        version: 2,
+        scores: [{ dimension: '表达', score: 38, max: 40 }],
+        total: 38,
+        max: 40,
+        issues: [],
+      }),
+      'I follow up on this.',
+      previousTargets,
+    )
+    expect(parsed?.feedback.verification?.checks[0].status).toBe('unknown')
   })
 
   it('跳过稿用空分数 + 明确摘要，不伪造批改', () => {

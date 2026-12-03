@@ -225,7 +225,9 @@ production_progress(key PK, kind, text, attempts, hits, misses, streak, due_at) 
   `PUT /api/store/learning/partial` 只替换变化的 section（如 `{ practice, kindStats }`），都在一个事务里。
 - `writing_records.feedback_json` 自 **契约 v2** 起带 `version: 2`、`issues[]`（含闭集 `rule`、稳定 `key`、
   `severity`）和 `recommendations[]`。旧记录由 `tools/backfill-writing-v2.mjs` 一次性回填（先 `VACUUM INTO`
-  备份，再事务更新）；运行时只分析 v2，不再保留旧格式双读。
+  备份，再事务更新）；运行时只分析 v2，不再保留旧格式双读。第二稿起同一份 JSON 里可带可选的
+  `verification.checks[]`（`id / key / rule / original / suggestion / severity / status: fixed|remaining|unknown`）：
+  这是写作闭环的验收结果，旧记录没有该字段照常读；不新增表 / 列。
 - `writing_records.source` 白名单是 `writing / goldenSentence / goldenExam / goldenError / production / drillSentence`；
   `goldenError` 是错因复习里的 AI 订正记录，照常进历史/备份/导出，但 `filterWritingErrorRecords`
   会跳过它，避免「改错产生新错因、再改」自己长卡。`drillSentence` 是记忆 / 词块拷打结算页的造句，

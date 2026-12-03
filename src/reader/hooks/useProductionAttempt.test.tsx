@@ -125,6 +125,89 @@ describe('useProductionAttempt：一题作答状态机', () => {
     expect(h.getRecords()).toHaveLength(2)
   })
 
+  it('第二稿只验收目标：没改好不许下一题，改好才放行', async () => {
+    const issueRaw = JSON.stringify({
+      version: 2,
+      scores: [{ dimension: '表达', score: 30, max: 40 }],
+      total: 30,
+      max: 40,
+      issues: [
+        {
+          original: 'I run daily.',
+          suggestion: 'I run every day.',
+          reason: 'daily 也可以，但这里更自然用 every day',
+          rule: 'naturalness-other',
+          key: 'naturalness-other',
+          severity: 'must-fix',
+        },
+      ],
+      recommendations: [],
+      summary: '先改这一处。',
+    })
+    const remainingRaw = JSON.stringify({
+      version: 2,
+      scores: [{ dimension: '表达', score: 34, max: 40 }],
+      total: 34,
+      max: 40,
+      issues: [],
+      checks: [{ id: 't1', status: 'remaining', quote: 'I run every day.' }],
+      recommendations: [],
+      summary: '还没改。',
+    })
+    const fixedRaw = JSON.stringify({
+      version: 2,
+      scores: [{ dimension: '表达', score: 38, max: 40 }],
+      total: 38,
+      max: 40,
+      issues: [],
+      checks: [{ id: 't1', status: 'fixed', quote: 'I run every day.' }],
+      recommendations: [],
+      summary: '改好了。',
+    })
+    const h = setup()
+    h.callAi
+      .mockResolvedValueOnce(issueRaw)
+      .mockResolvedValueOnce(remainingRaw)
+      .mockResolvedValueOnce(fixedRaw)
+
+    act(() => h.result.current.setAnswer('I run daily.'))
+    await act(async () => {
+      await h.result.current.grade()
+    })
+    expect(h.result.current.feedback?.issues).toHaveLength(1)
+
+    // 首稿有目标问题：必须先重写，不能直接下一题。
+    act(() => h.result.current.next())
+    expect(h.onNext).not.toHaveBeenCalled()
+    expect(h.flash).toHaveBeenCalledWith(expect.stringContaining('重写一版'))
+
+    act(() => h.result.current.rewrite())
+    expect(h.result.current.round).toBe(2)
+    act(() => h.result.current.setAnswer('I run every day.'))
+    await act(async () => {
+      await h.result.current.grade()
+    })
+    expect(h.result.current.feedback?.verification?.checks[0].status).toBe('remaining')
+
+    // 没改好：still 不能进下一题，但可以再改一稿。
+    act(() => h.result.current.next())
+    expect(h.onNext).not.toHaveBeenCalled()
+    expect(h.flash).toHaveBeenCalledWith(expect.stringContaining('没改好'))
+    expect(h.result.current.round).toBe(2)
+
+    act(() => h.result.current.rewrite())
+    expect(h.result.current.round).toBe(3)
+    act(() => h.result.current.setAnswer('I run every day.'))
+    await act(async () => {
+      await h.result.current.grade()
+    })
+    expect(h.result.current.feedback?.verification?.checks[0].status).toBe('fixed')
+
+    act(() => h.result.current.next())
+    expect(h.onNext).toHaveBeenCalledTimes(1)
+    expect(h.result.current.round).toBe(1)
+  })
+
   it('没配 key 也能手动批改：复制提示词、等粘回，答案不清', async () => {
     const h = setup({ ensureAi: vi.fn(async () => false) })
     act(() => h.result.current.setAnswer('I run daily.'))

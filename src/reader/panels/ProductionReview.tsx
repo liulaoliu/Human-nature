@@ -1,6 +1,13 @@
 import type { useProductionSession } from '../hooks/useProductionSession'
+import {
+  nextWritingLoopAction,
+  revisionGate,
+  revisionTargetsOf,
+  WRITING_LOOP_POLICY,
+} from '../../core/writingRevision'
 import GoldenFeedback from './golden/GoldenFeedback'
 import ProductionFollowUp from './ProductionFollowUp'
+import RevisionChecklist from './production/RevisionChecklist'
 
 export interface ProductionReviewProps {
   model: ReturnType<typeof useProductionSession>
@@ -9,6 +16,21 @@ export interface ProductionReviewProps {
 /** 批改后的复盘区：参考译文 / 分数 / 目标块 / 重写或下一题 / 追问。 */
 export default function ProductionReview({ model }: ProductionReviewProps) {
   if (!model.feedback) return null
+  const feedback = model.feedback
+  const checks = feedback.verification?.checks ?? []
+  const inspecting = checks.length > 0
+  const gate = revisionGate(checks)
+  const passed = gate.allFixed
+  const targets = revisionTargetsOf(feedback, WRITING_LOOP_POLICY.maxIssues)
+  const decision = nextWritingLoopAction({
+    round: model.round,
+    targets,
+    verification: feedback.verification,
+    policy: WRITING_LOOP_POLICY,
+  })
+  const newIssues = feedback.issues.length
+  // 目标还没清完时先不给完整改写道，免得直接照抄、跳过自己改。
+  const shownFeedback = inspecting && !passed ? { ...feedback, polished: undefined } : feedback
   return (
     <div className="production-review">
       {model.current?.reference && (
@@ -17,7 +39,12 @@ export default function ProductionReview({ model }: ProductionReviewProps) {
           {model.current.reference}
         </div>
       )}
-      <GoldenFeedback feedback={model.feedback} />
+      {/* 验收没清完时先把新问题藏起来，别让用户同时追两批问题。 */}
+      <GoldenFeedback feedback={shownFeedback} issues={inspecting ? [] : feedback.issues} />
+      {inspecting && <RevisionChecklist checks={checks} />}
+      {inspecting && newIssues > 0 && (
+        <div className="muted">另有 {newIssues} 条新问题，留到下一篇再练。</div>
+      )}
       {model.hits.length > 0 && (
         <div className="production-hits">
           <b>目标块：</b>
@@ -36,19 +63,33 @@ export default function ProductionReview({ model }: ProductionReviewProps) {
         </div>
       )}
       <div className="bar">
-        {model.round < 2 ? (
+        {decision.action === 'rewrite' && (
           <button className="primary" onClick={model.rewrite}>
-            按批改意见重写一版
-          </button>
-        ) : (
-          <button className="primary" onClick={model.next}>
-            下一题
+            {model.round === 1 ? '按批改意见重写一版' : `再改一稿（第 ${model.round + 1} 稿）`}
           </button>
         )}
-        <button onClick={model.skip} title="不继续重写，直接进入下一题">
-          跳过这题
-        </button>
+        {decision.action === 'next' && (
+          <button className="primary" onClick={model.next}>
+            过关，下一题
+          </button>
+        )}
+        {decision.action === 'verify' && (
+          <button className="primary" onClick={() => void model.grade()}>
+            重新批改这一稿
+          </button>
+        )}
+        {decision.action === 'close' && (
+          <button className="primary" onClick={model.skip}>
+            结束这篇
+          </button>
+        )}
+        {decision.action !== 'close' && (
+          <button onClick={model.skip} title="不继续重写，直接进入下一题">
+            跳过这题
+          </button>
+        )}
       </div>
+      {decision.action !== 'next' && <div className="muted">{decision.reason}</div>}
       <ProductionFollowUp
         items={model.followUp.items}
         asking={model.followUp.asking}

@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { useProductionSession } from '../hooks/useProductionSession'
 import { useGoldenPasteBox } from '../hooks/useGoldenPasteBox'
+import {
+  revisionTargetsAsIssues,
+  revisionTargetsOf,
+  WRITING_LOOP_POLICY,
+} from '../../core/writingRevision'
 import { productionPromptKey } from '../hooks/useProductionJump'
 import GoldenFeedback from './golden/GoldenFeedback'
 import GoldenPasteBox from './golden/GoldenPasteBox'
@@ -39,6 +44,14 @@ export default function ProductionRunView({ model, current }: ProductionRunViewP
   /** 两个提交按钮共用同一个「能不能交」判断：题面没挖空、有内容、不在批改 / 出题中。 */
   const canSubmit =
     !!model.answer.trim() && !model.answer.includes('_____') && !model.grading && !model.generating
+  // 重写时只把上一轮选中的目标问题摊开，别让人一次追十几条。
+  const previousTargets =
+    model.round > 1 && model.previousFeedback
+      ? revisionTargetsOf(model.previousFeedback, WRITING_LOOP_POLICY.maxIssues)
+      : []
+  const previousIssues = previousTargets.length
+    ? revisionTargetsAsIssues(previousTargets)
+    : model.previousFeedback?.issues
 
   // 没配 AI 时「批改」会退化成复制提示词：这里自动展开粘回框，和本句仿写一致。
   useEffect(() => {
@@ -105,7 +118,7 @@ export default function ProductionRunView({ model, current }: ProductionRunViewP
 
       {!model.feedback && (
         <>
-          {model.round === 2 && model.previousFeedback && (
+          {model.round > 1 && model.previousFeedback && (
             <details className="production-prev" open>
               <summary>上一版批改（照着改，别原样再交）</summary>
               {current.reference && (
@@ -114,7 +127,10 @@ export default function ProductionRunView({ model, current }: ProductionRunViewP
                   {current.reference}
                 </div>
               )}
-              <GoldenFeedback feedback={model.previousFeedback} />
+              <GoldenFeedback
+                feedback={model.previousFeedback}
+                issues={previousIssues}
+              />
               {model.hits.length > 0 && (
                 <div className="production-hits">
                   {model.hits.map((h) => (

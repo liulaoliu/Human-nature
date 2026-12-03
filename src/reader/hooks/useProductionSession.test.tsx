@@ -24,7 +24,17 @@ const feedbackRaw = JSON.stringify({
   scores: [{ dimension: '意思', score: 40, max: 40 }],
   total: 40,
   max: 40,
-  issues: [],
+  issues: [
+    {
+      original: 'I run daily.',
+      suggestion: 'I run every day.',
+      reason: '这里用 every day 更自然',
+      rule: 'naturalness-other',
+      key: 'naturalness-other',
+      severity: 'must-fix',
+    },
+  ],
+  checks: [{ id: 't1', status: 'fixed', quote: 'I run every day.' }],
   recommendations: [],
   polished: 'I will follow up this afternoon.',
   summary: '表达清楚。',

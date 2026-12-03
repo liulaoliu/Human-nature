@@ -240,7 +240,20 @@ describe('ProductionPanel：奶牛工棚', () => {
       <ProductionPanel
         model={props({
           ...model,
-          feedback,
+          feedback: {
+            ...feedback,
+            issues: [
+              {
+                original: 'I will follow up this afternoon.',
+                suggestion: 'I will follow up on this this afternoon.',
+                reason: 'follow up 后要接 on',
+                type: 'collocation',
+                rule: 'preposition-collocation',
+                key: 'preposition-collocation',
+                severity: 'must-fix',
+              },
+            ],
+          },
           hits: [{ id: 'v1', kind: 'word', text: 'follow up', meaning: '跟进', used: true }],
           rewrite,
         })}
@@ -248,6 +261,48 @@ describe('ProductionPanel：奶牛工棚', () => {
     )
     expect(screen.getByText(/follow up：用上了/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '按批改意见重写一版' }))
+    expect(rewrite).toHaveBeenCalled()
+  })
+
+  it('第二稿还有目标没改好：显示未修，只给再改一稿', () => {
+    const rewrite = vi.fn()
+    const current = {
+      id: 'p1',
+      zh: '说明进度',
+      goal: '',
+      targets: [{ id: 'v1', itemId: 'v1', kind: 'word' as const, text: 'follow up', meaning: '跟进' }],
+    }
+    renderPanel(
+      <ProductionPanel
+        model={props({
+          stage: 'playing',
+          current,
+          prompts: [current],
+          round: 2,
+          rewrite,
+          feedback: {
+            ...feedback,
+            verification: {
+              checks: [
+                {
+                  id: 't1',
+                  key: 'preposition-collocation',
+                  rule: 'preposition-collocation',
+                  original: 'I follow up this.',
+                  suggestion: 'I follow up on this.',
+                  severity: 'must-fix',
+                  status: 'remaining',
+                  quote: 'I follow up this.',
+                },
+              ],
+            },
+          },
+        })}
+      />,
+    )
+    expect(screen.getByText('未修')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '过关，下一题' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '再改一稿（第 3 稿）' }))
     expect(rewrite).toHaveBeenCalled()
   })
 
@@ -487,7 +542,7 @@ describe('ProductionPanel：奶牛工棚', () => {
     expect(onNavigate).toHaveBeenCalledWith({ mode: 'skim', view: 'history' })
   })
 
-  it('第二稿后可以进下一题；完成页能再来一组', () => {
+  it('第二稿验收通过后可以进下一题；完成页能再来一组', () => {
     const next = vi.fn()
     const restart = vi.fn()
     const current = {
@@ -496,19 +551,37 @@ describe('ProductionPanel：奶牛工棚', () => {
       goal: '',
       targets: [{ id: 'v1', itemId: 'v1', kind: 'word' as const, text: 'follow up', meaning: '跟进' }],
     }
+    const passed: WritingFeedback = {
+      ...feedback,
+      verification: {
+        checks: [
+          {
+            id: 't1',
+            key: 'preposition-collocation',
+            rule: 'preposition-collocation',
+            original: 'I follow up this.',
+            suggestion: 'I follow up on this.',
+            severity: 'must-fix',
+            status: 'fixed',
+            quote: 'I follow up on this.',
+          },
+        ],
+      },
+    }
     const { rerender } = renderPanel(
       <ProductionPanel
         model={props({
           stage: 'playing',
           current,
           prompts: [current],
-          feedback,
+          feedback: passed,
           round: 2,
           next,
         })}
       />,
     )
-    fireEvent.click(screen.getByRole('button', { name: '下一题' }))
+    expect(screen.getByText('已修')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '过关，下一题' }))
     expect(next).toHaveBeenCalled()
 
     rerenderPanel(rerender, <ProductionPanel model={props({ stage: 'done', restart })} />)

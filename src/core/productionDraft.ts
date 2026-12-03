@@ -6,6 +6,7 @@ import {
   type ProductionTargetKind,
 } from './production'
 import type { WritingFeedback } from './writing'
+import { WRITING_LOOP_POLICY } from './writingRevision'
 
 /**
  * 奶牛工棚的**会话草稿**（当前这一组没提交的作答）。
@@ -188,7 +189,10 @@ export function normalizeProductionDraft(raw: unknown, articleId?: string): Prod
     feedback: normalizeFeedback(raw.feedback),
     previousFeedback: normalizeFeedback(raw.previousFeedback),
     hits,
-    round: Number(raw.round) >= 2 ? 2 : 1,
+    round: Math.max(
+      1,
+      Math.min(WRITING_LOOP_POLICY.maxRounds, Math.floor(Number(raw.round) || 1)),
+    ),
     notice: asString(raw.notice, 2000),
   }
 }

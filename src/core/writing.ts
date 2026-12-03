@@ -11,9 +11,13 @@
  * v2 批改契约（2026-10 起）：每条 issue 必须带闭集 `rule` + 稳定的 `key`，
  * AI 额外给 0–3 条 `recommendations`（可加入本课的语言点）。旧记录由
  * `tools/backfill-writing-v2.mjs` 一次性回填，不做长期双读。
+ *
+ * 第二稿起可额外带 `checks`（闭环验收），解析与过关规则见 `core/writingRevision.ts`；
+ * 它挂在 `WritingFeedback.verification` 上，旧记录没有该字段照常显示。
  */
 
 import { dayKeyLocal } from './activity'
+import { buildRevisionCheckInstruction } from './writingRevision'
 import {
   classifyLegacyIssue,
   isWritingIssueKey,
@@ -53,6 +57,35 @@ export interface WritingScore {
 }
 
 export type WritingSeverity = 'must-fix' | 'improvement'
+
+/** 闭环验收：一条目标问题的状态。 */
+export type RevisionCheckStatus = 'fixed' | 'remaining' | 'unknown'
+
+/** 本轮只盯的一条问题（从批改 issues 里选出来，带稳定 id 供 AI 回复）。 */
+export interface RevisionTarget {
+  /** 提示词里的短 id：t1 / t2 / t3 */
+  id: string
+  key: string
+  rule: WritingRule
+  original: string
+  suggestion: string
+  reason?: string
+  severity: WritingSeverity
+}
+
+/** AI 对一条目标问题的验收回复。 */
+export interface RevisionCheck extends RevisionTarget {
+  status: RevisionCheckStatus
+  /** fixed / remaining 时引用新稿里逐字出现的片段 */
+  quote?: string
+  note?: string
+}
+
+/** 一次改稿的验收结果；挂在当稿 feedback 上，随 writing_records 一起存。 */
+export interface RevisionVerification {
+  checks: RevisionCheck[]
+  summary?: string
+}
 
 export interface WritingIssue {
   /** 原文片段 */
@@ -108,6 +141,8 @@ export interface WritingFeedback {
   recommendations?: WritingRecommendation[]
   polished?: string
   summary?: string
+  /** 第二稿起：上一轮目标问题在这稿里的验收结果（旧记录没有） */
+  verification?: RevisionVerification
 }
 
 /** 只认 v2：分析 / 趋势 / 复习入口用这个判断，旧记录必须先回填。 */
@@ -205,6 +240,8 @@ export interface WritingFeedbackPromptOptions {
   previousIssues?: ReadonlyArray<
     Pick<WritingIssue, 'original' | 'suggestion' | 'reason' | 'rule' | 'key'>
   >
+  /** 第二稿：本轮只盯的目标问题；给了就要求 AI 额外输出 checks */
+  previousTargets?: ReadonlyArray<RevisionTarget>
 }
 
 /** 批改提示词：给定任务与评分标准 + 学生作答，要求严格批改。 */
@@ -228,19 +265,22 @@ export function buildWritingFeedbackPrompt(
   ]
     .filter(Boolean)
     .join('；')
+  const previousTargets = options.previousTargets?.filter((t) => t.suggestion.trim()) ?? []
   const previous = options.previousIssues?.filter((i) => i.suggestion.trim()) ?? []
-  const previousBlock = previous.length
-    ? [
-        '这是改写后的新稿。上一稿批改指出过这些问题：',
-        ...previous.map(
-          (i) =>
-            `- [${i.rule}/${i.key}] “${i.original || '（缺词）'}” → “${i.suggestion}”${i.reason ? `（${i.reason}）` : ''}`,
-        ),
-        '请逐条检查：已经改掉的不要再报；仍然存在或改错的继续报，并尽量沿用同一个 rule/key；',
-        '另外照常检查新出现的问题。',
-        '',
-      ]
-    : []
+  const previousBlock = previousTargets.length
+    ? [buildRevisionCheckInstruction(previousTargets), '']
+    : previous.length
+      ? [
+          '这是改写后的新稿。上一稿批改指出过这些问题：',
+          ...previous.map(
+            (i) =>
+              `- [${i.rule}/${i.key}] “${i.original || '（缺词）'}” → “${i.suggestion}”${i.reason ? `（${i.reason}）` : ''}`,
+          ),
+          '请逐条检查：已经改掉的不要再报；仍然存在或改错的继续报，并尽量沿用同一个 rule/key；',
+          '另外照常检查新出现的问题。',
+          '',
+        ]
+      : []
   return [
     '你是严格的英语写作批改老师。请批改下面这篇仿写。**就事论事，不要客套、不要泛泛鼓励。**',
     '',
@@ -279,6 +319,9 @@ export function buildWritingFeedbackPrompt(
     '{"version":2,"scores":[{"dimension":"语法准确","score":32,"max":40,"comment":"..."}],"total":82,"max":100,',
     '"issues":[{"original":"学生原文片段","suggestion":"正确写法","reason":"为什么错","rule":"chunk-sense","key":"chunk-come-to-an-end","severity":"must-fix"}],',
     '"recommendations":[{"kind":"chunk","point":"come to an end","zh":"结束","why":"你这次把 an end to 当成了独立词块","example":"The meeting came to an end.","priority":1,"from":"error","issueKey":"chunk-come-to-an-end"}],',
+    previousTargets.length
+      ? '"checks":[{"id":"t1","status":"fixed","quote":"新稿里逐字出现的改好句子"}],'
+      : '',
     '"polished":"...","summary":"..."}',
   ].join('\n')
 }

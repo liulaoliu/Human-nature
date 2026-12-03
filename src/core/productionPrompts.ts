@@ -17,10 +17,12 @@ import {
   buildWritingFeedbackPrompt,
   parseWritingFeedbackDetailed,
   type ImitationTask,
+  type RevisionTarget,
   type WritingFeedback,
   type WritingFeedbackParse,
   type WritingIssue,
 } from './writing'
+import { missingRevisionChecks, parseRevisionChecks } from './writingRevision'
 
 export interface BuildProductionPackInput {
   mode: Exclude<ProductionMode, 'yogurt'>
@@ -459,12 +461,18 @@ export function makeProductionTask(
   }
 }
 
+export interface ProductionFeedbackPromptOptions {
+  previousIssues?: readonly Pick<WritingIssue, 'original' | 'suggestion' | 'reason' | 'rule' | 'key'>[]
+  /** 第二稿起：本轮只验收的目标问题 */
+  previousTargets?: readonly RevisionTarget[]
+}
+
 export function buildProductionFeedbackPrompt(
   task: ProductionTask,
   answer: string,
-  previousIssues?: readonly Pick<WritingIssue, 'original' | 'suggestion' | 'reason' | 'rule' | 'key'>[],
+  options: ProductionFeedbackPromptOptions = {},
 ): string {
-  const base = buildWritingFeedbackPrompt(task, answer, previousIssues ? { previousIssues } : {})
+  const base = buildWritingFeedbackPrompt(task, answer, options)
   if (task.answerLang !== 'zh') return base
   return [
     '注意：本题是「英译中」，学生作答是中文。请按中文表达批改，不要按英文语法规则扣分；',
@@ -475,8 +483,25 @@ export function buildProductionFeedbackPrompt(
   ].join('\n')
 }
 
-export function parseProductionFeedback(raw: string, answer: string): WritingFeedbackParse | null {
-  return parseWritingFeedbackDetailed(raw, { answer })
+/**
+ * 解析奶牛工棚批改。
+ *
+ * 第二稿传了目标问题时，要求同一份 JSON 里带 `checks`；AI 没给 / 对不上目标时
+ * 统一标 `unknown`，绝不把「没验收」当成「改好了」。
+ */
+export function parseProductionFeedback(
+  raw: string,
+  answer: string,
+  previousTargets: readonly RevisionTarget[] = [],
+): WritingFeedbackParse | null {
+  const parsed = parseWritingFeedbackDetailed(raw, { answer })
+  if (!parsed) return null
+  if (previousTargets.length) {
+    parsed.feedback.verification =
+      parseRevisionChecks(raw, { targets: previousTargets, newText: answer }) ??
+      missingRevisionChecks(previousTargets)
+  }
+  return parsed
 }
 
 /** 历史记录里把 production 任务认出来；坏形状返回 false，不让历史页炸。 */

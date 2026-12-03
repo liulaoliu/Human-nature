@@ -7,9 +7,15 @@ import {
   parseProductionFeedback,
   type ProductionTask,
 } from '../../core/productionPrompts'
-import type { WritingFeedback, WritingRecord } from '../../core/writing'
+import type { RevisionTarget, WritingFeedback, WritingRecord } from '../../core/writing'
 import { addWritingRecord, writingRecordKey } from '../../core/writing'
 import { makeSkippedProductionRecord } from '../../core/productionHistory'
+import {
+  nextWritingLoopAction,
+  revisionGate,
+  revisionTargetsOf,
+  WRITING_LOOP_POLICY,
+} from '../../core/writingRevision'
 
 interface FeedbackPending {
   prompt: string
@@ -17,6 +23,8 @@ interface FeedbackPending {
   task: ProductionTask
   hits: ProductionTargetHit[]
   round: number
+  /** 第二稿起要验收的目标；首稿为空 */
+  targets: RevisionTarget[]
 }
 
 export interface ProductionAttemptSnapshot {
@@ -170,12 +178,14 @@ export function useProductionAttempt({
     }
     const task = makeProductionTask(current, sessionTopic, sessionMode, sessionId)
     const nextHits = checkProductionTargets(text, current.targets)
+    // 第二稿只验收首稿选出的那几条；第三稿沿用 checks 里的同一组，不临时换目标。
+    const targets = round > 1 ? revisionTargetsOf(previousFeedback) : []
     const prompt = buildProductionFeedbackPrompt(
       task,
       text,
-      round > 1 && previousFeedback?.issues.length ? previousFeedback.issues : undefined,
+      targets.length ? { previousTargets: targets } : {},
     )
-    const pending: FeedbackPending = { prompt, answer: text, task, hits: nextHits, round }
+    const pending: FeedbackPending = { prompt, answer: text, task, hits: nextHits, round, targets }
     setPendingFeedback(pending)
     setError('')
     return pending
@@ -194,7 +204,7 @@ export function useProductionAttempt({
     setGrading(true)
     try {
       const raw = await callAi('feedback', pending.prompt)
-      const parsed = parseProductionFeedback(raw, pending.answer)
+      const parsed = parseProductionFeedback(raw, pending.answer, pending.targets)
       if (!parsed) {
         setError('没解析出批改结果：需要 v2 JSON（version / scores / issues / polished / summary）')
         return
@@ -222,7 +232,7 @@ export function useProductionAttempt({
   const applyFeedbackPaste = useCallback(
     (raw: string): boolean => {
       if (!pendingFeedback) return false
-      const parsed = parseProductionFeedback(raw, pendingFeedback.answer)
+      const parsed = parseProductionFeedback(raw, pendingFeedback.answer, pendingFeedback.targets)
       if (!parsed) {
         setError('没解析出批改结果：需要 v2 JSON（version / scores / issues / polished / summary）')
         return false
@@ -238,11 +248,13 @@ export function useProductionAttempt({
   }, [pendingFeedback, copy])
 
   const rewrite = useCallback(() => {
-    if (!feedback || round >= 2) return
+    if (!feedback || round >= WRITING_LOOP_POLICY.maxRounds) return
+    // 目标已经全部验收通过就不再让人无限改；没验收 / 还有 remaining 才继续。
+    if (feedback.verification && revisionGate(feedback.verification.checks).allFixed) return
     setPreviousFeedback(feedback)
     setFeedback(null)
     setHits([])
-    setRound(2)
+    setRound(round + 1)
     setPasteKind('')
     setError('')
   }, [feedback, round])
@@ -252,8 +264,15 @@ export function useProductionAttempt({
       flash('先重写一版并批改，再进下一题')
       return
     }
-    if (round < 2) {
-      flash('先按批改意见重写一版，再进下一题')
+    const targets = revisionTargetsOf(feedback)
+    const decision = nextWritingLoopAction({
+      round,
+      targets,
+      verification: feedback.verification,
+      policy: WRITING_LOOP_POLICY,
+    })
+    if (decision.action !== 'next') {
+      flash(decision.reason)
       return
     }
     reset()
