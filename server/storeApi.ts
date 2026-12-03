@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveDbPath, openStore, SCHEMA_VERSION, VocabConflictError } from './sqliteStore.ts'
+import { decodeCursor, parseBook, parseLimit } from './articlePaging.ts'
 import { startBackgroundMaintenance } from './sqliteMaintenance.ts'
 import { allowLocalRequest } from './sameOrigin.ts'
 import { localDayKey } from './localDate.ts'
@@ -211,8 +212,33 @@ export async function handleStoreApi(
     }
 
     if (path === '/articles/meta' && method === 'GET') {
-      const body = JSON.stringify({ ok: true, articles: store.listArticleMeta() })
-      await sendBigJson(req, res, 200, body, contentKey('articles-meta', body))
+      // 分页三参数：`book`（三态，见 parseBook）/ `cursor`（上一页的 nextCursor）/ `limit`。
+      // 不带任何参数时**仍然是一整页**（默认 100 条），不再是全量 ——
+      // 全量 1,033 条现在只是「100 页」，到十万级也不会再一次性压给浏览器。
+      const book = parseBook(url.searchParams.get('book'))
+      const limit = parseLimit(url.searchParams.get('limit'))
+      let cursor
+      try {
+        cursor = decodeCursor(url.searchParams.get('cursor'))
+      } catch (e) {
+        fail(res, 400, e instanceof Error ? e.message : '游标无效')
+        return
+      }
+      const page = store.listArticleMetaPage({ book, cursor, limit })
+      const body = JSON.stringify({ ok: true, ...page })
+      await sendBigJson(req, res, 200, body, contentKey('articles-meta-page', body))
+      return
+    }
+
+    if (path === '/books' && method === 'GET') {
+      // 书目录：每本多少篇。`book: null` 那一条是「没归书」（客户端显示「单篇」）。
+      const books = store.listArticleBooks()
+      const body = JSON.stringify({
+        ok: true,
+        books,
+        total: books.reduce((n, b) => n + b.count, 0),
+      })
+      await sendBigJson(req, res, 200, body, contentKey('books', body))
       return
     }
 

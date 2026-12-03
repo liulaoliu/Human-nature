@@ -5,6 +5,15 @@ import { gunzipSync, gzip, gzipSync } from 'node:zlib'
 import { promisify } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import { SCHEMA_VERSION } from './sqliteSchema.ts'
+import {
+  encodeCursor,
+  META_BOOK_KEY,
+  META_ORDER_KEY,
+  type ArticleMetaPage,
+  type ArticleMetaRow,
+  type BookSummary,
+  type MetaCursor,
+} from './articlePaging.ts'
 import { backupBeforeMigration } from './sqliteBackup.ts'
 import { ensureSchema } from './sqliteMigrations.ts'
 import {
@@ -244,6 +253,18 @@ export function assertDatabaseHealthy(db: DatabaseSync): void {
 
 const cache = new Map<string, Store>()
 
+/** SQLite 行 → 目录行。`book` / `createdAt` 为空就不带这个键（和前端 `ArticleMeta` 的可选字段一致）。 */
+function toArticleMetaRow(r: Record<string, unknown>): ArticleMetaRow {
+  return {
+    id: String(r.id),
+    title: String(r.title ?? ''),
+    ...(r.book ? { book: String(r.book) } : {}),
+    sourceKey: r.source_key == null ? null : String(r.source_key),
+    ...(r.created_at ? { createdAt: String(r.created_at) } : {}),
+    updatedAt: String(r.updated_at),
+  }
+}
+
 /** openStore 返回的存储句柄。方法签名对应 store 对象字面量的每个成员。 */
 export interface Store {
   path: string
@@ -266,14 +287,19 @@ export interface Store {
   listLearningSnapshots(): LearningSnapshotMeta[]
   restoreLearningSnapshot(at: string): boolean
   listArticles(): unknown[]
-  listArticleMeta(): {
-    id: string
-    title: string
+  listArticleMeta(): ArticleMetaRow[]
+  /**
+   * 按书 + 游标分页的目录（一页）。`book` 三态：
+   *   · `undefined` → 所有书；· `''` → 没归到书的（「单篇」）；· 有值 → 那本书。
+   * `cursor` 是上一页返回的 `nextCursor`（`null` = 第一页）。
+   */
+  listArticleMetaPage(opts: {
     book?: string
-    sourceKey?: string | null
-    createdAt?: string
-    updatedAt: string
-  }[]
+    cursor?: MetaCursor | null
+    limit: number
+  }): ArticleMetaPage
+  /** 书目录 + 每本文章数（`GROUP BY book`），按书名排，「没归书」的单独算一类。 */
+  listArticleBooks(): BookSummary[]
   getArticle(id: string): unknown
   saveArticle(article: unknown): void
   removeArticle(id: string): void
@@ -543,17 +569,69 @@ export function openStore(dbPath: string): Store | null {
       listArticleMeta() {
         return db
           .prepare(
-            'SELECT id, title, book, source_key, created_at, updated_at FROM articles ORDER BY updated_at DESC',
+            `SELECT id, title, book, source_key, created_at, updated_at FROM articles
+             ORDER BY ${META_ORDER_KEY}, title, id`,
           )
           .all()
-          .map((r) => ({
-            id: String(r.id),
-            title: String(r.title ?? ''),
-            ...(r.book ? { book: String(r.book) } : {}),
-            sourceKey: r.source_key == null ? null : String(r.source_key),
-            ...(r.created_at ? { createdAt: String(r.created_at) } : {}),
-            updatedAt: String(r.updated_at),
-          }))
+          .map(toArticleMetaRow)
+      },
+      /**
+       * 按书 + 游标取一页目录。
+       *
+       * 为什么多取一条（`limit + 1`）：要回答「还有没有下一页」。
+       * 用 `COUNT(*)` 再比一次也行，但那要额外扫一遍索引；多取一条最便宜。
+       *
+       * `WHERE` 里 `book` 三态都用得上：
+       *   · `book IS NULL`（`?book=`）→ 没归书的那批（客户端叫「单篇」）；
+       *   · `book = ?` → 这一本；
+       *   · 不加条件 → 全部。
+       */
+      listArticleMetaPage({ book, cursor = null, limit }) {
+        const where: string[] = []
+        const params: (string | number)[] = []
+        if (book !== undefined) {
+          // 空串 = 没归书：NULL / '' / 纯空白都算（和书目录的 GROUP BY 同一个表达式）。
+          where.push(book === '' ? `${META_BOOK_KEY} IS NULL` : `${META_BOOK_KEY} = ?`)
+          if (book !== '') params.push(book)
+        }
+        if (cursor) {
+          // keyset：从上一页最后一行**之后**继续。三元组按 ORDER BY 的列逐个比，
+          // 时间相同才比标题、再比 id —— 少一层都会漏条或重复。
+          where.push(`(${META_ORDER_KEY}, title, id) > (?, ?, ?)`)
+          params.push(cursor.at, cursor.title, cursor.id)
+        }
+        const sql =
+          `SELECT id, title, book, source_key, created_at, updated_at FROM articles` +
+          (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
+          ` ORDER BY ${META_ORDER_KEY}, title, id LIMIT ?`
+        const rows = db.prepare(sql).all(...params, limit + 1)
+        const hasMore = rows.length > limit
+        const page = (hasMore ? rows.slice(0, limit) : rows).map(toArticleMetaRow)
+        const last = page[page.length - 1]
+        return {
+          articles: page,
+          hasMore,
+          nextCursor:
+            hasMore && last
+              ? encodeCursor({ at: last.createdAt ?? last.updatedAt, title: last.title, id: last.id })
+              : null,
+        }
+      },
+      /**
+       * 书目录。`book` 为 NULL 的文章归成一类（`book: null`），由客户端显示成「单篇」；
+       * 空串书名也当没归书，否则会出现一个点不进去的「」分组。
+       */
+      listArticleBooks() {
+        // 排序用完整表达式而不是 `ORDER BY 1 IS NULL, 1`：后者里那个 `1`
+        // 会被 SQLite 当成序号去解析（报 `1st ORDER BY term out of range`）。
+        return db
+          .prepare(
+            `SELECT ${META_BOOK_KEY} AS book, COUNT(*) AS n
+             FROM articles GROUP BY 1
+             ORDER BY (${META_BOOK_KEY}) IS NULL, ${META_BOOK_KEY}`,
+          )
+          .all()
+          .map((r) => ({ book: r.book == null ? null : String(r.book), count: Number(r.n) }))
       },
       listArticles() {
         return db

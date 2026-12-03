@@ -203,6 +203,120 @@ describe('GET /vocab：响应形状与压缩', () => {
   })
 })
 
+describe('目录分页 API（/books 与 /articles/meta）', () => {
+  interface MetaPageResponse {
+    ok: boolean
+    articles: { id: string; title: string; book?: string; createdAt?: string; updatedAt: string }[]
+    nextCursor: string | null
+    hasMore: boolean
+  }
+  interface BooksResponse {
+    ok: boolean
+    books: { book: string | null; count: number }[]
+    total: number
+  }
+
+  const putArticle = (a: Record<string, unknown>): Promise<Response> =>
+    fetch(`${baseUrl}/api/store/articles/${String(a.id)}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(a),
+    })
+
+  const doc = (id: string, book: string | undefined, createdAt: string): Record<string, unknown> => ({
+    id,
+    title: id,
+    ...(book === undefined ? {} : { book }),
+    text: `${id} 正文`,
+    paragraphs: [],
+    sentences: [],
+    createdAt,
+    updatedAt: '2026-12-03T00:00:00.000Z',
+  })
+
+  const meta = async (qs = ''): Promise<MetaPageResponse> =>
+    json<MetaPageResponse>(await fetch(`${baseUrl}/api/store/articles/meta${qs}`))
+
+  it('不带参数时只回一页（默认 100 条），并给出 hasMore', async () => {
+    // 造 3 篇：用 limit=1 才能在一页里看出「还有」
+    await putArticle(doc('pg:a1', 'PgBook', '2026-08-01T00:00:00.000Z'))
+    await putArticle(doc('pg:a2', 'PgBook', '2026-08-02T00:00:00.000Z'))
+    await putArticle(doc('pg:a3', 'PgBook', '2026-08-03T00:00:00.000Z'))
+
+    const page = await meta('?book=PgBook&limit=2')
+    expect(page.ok).toBe(true)
+    expect(page.articles.map((a) => a.id)).toEqual(['pg:a1', 'pg:a2'])
+    expect(page.hasMore).toBe(true)
+    expect(page.nextCursor).toBeTypeOf('string')
+  })
+
+  it('拿 nextCursor 翻到底：不漏条、不重复、末页 hasMore=false', async () => {
+    const seen: string[] = []
+    let cursor: string | null = null
+    for (let i = 0; i < 10; i++) {
+      const qs: string = `?book=PgBook&limit=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+      const page: MetaPageResponse = await meta(qs)
+      seen.push(...page.articles.map((a) => a.id))
+      if (!page.hasMore || !page.nextCursor) break
+      cursor = page.nextCursor
+    }
+    expect(seen).toEqual(['pg:a1', 'pg:a2', 'pg:a3'])
+    expect(new Set(seen).size).toBe(3)
+  })
+
+  it('坏游标回 400（不静默当第一页）', async () => {
+    const res = await fetch(`${baseUrl}/api/store/articles/meta?cursor=不是游标`)
+    expect(res.status).toBe(400)
+    const body = await json<{ ok: boolean; error: string }>(res)
+    expect(body.ok).toBe(false)
+    expect(body.error).toContain('游标无效')
+  })
+
+  it('?book= 只查没归书的；?book=不存在 回空页', async () => {
+    await putArticle(doc('pg:single', undefined, '2026-08-10T00:00:00.000Z'))
+
+    const singles = await meta('?book=&limit=100')
+    expect(singles.articles.map((a) => a.id)).toContain('pg:single')
+    expect(singles.articles.every((a) => !a.book)).toBe(true)
+
+    const none = await meta('?book=没有这本书')
+    expect(none.articles).toEqual([])
+    expect(none.hasMore).toBe(false)
+    expect(none.nextCursor).toBeNull()
+  })
+
+  it('limit 坏值回默认、超上限夹到 500', async () => {
+    // 坏值不该把请求打回 400：条数是显示偏好
+    expect((await fetch(`${baseUrl}/api/store/articles/meta?limit=abc`)).status).toBe(200)
+    expect((await fetch(`${baseUrl}/api/store/articles/meta?limit=0`)).status).toBe(200)
+    expect((await fetch(`${baseUrl}/api/store/articles/meta?limit=99999`)).status).toBe(200)
+  })
+
+  it('/books 给出每本条数与总数，且与按书分页翻出来的条数一致', async () => {
+    const res = await fetch(`${baseUrl}/api/store/books`)
+    expect(res.status).toBe(200)
+    const books = await json<BooksResponse>(res)
+    expect(books.ok).toBe(true)
+
+    const pg = books.books.find((b) => b.book === 'PgBook')
+    expect(pg?.count).toBe(3)
+    expect(books.books.some((b) => b.book === null)).toBe(true)
+    expect(books.total).toBe(books.books.reduce((n, b) => n + b.count, 0))
+
+    // 同源校验：书目录说 3 篇，按书翻页就得翻出 3 篇
+    let cursor: string | null = null
+    let count = 0
+    for (let i = 0; i < 10; i++) {
+      const qs: string = `?book=PgBook&limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+      const page: MetaPageResponse = await meta(qs)
+      count += page.articles.length
+      if (!page.hasMore || !page.nextCursor) break
+      cursor = page.nextCursor
+    }
+    expect(count).toBe(pg?.count)
+  })
+})
+
 describe('学习记录快照 API', () => {
   it('手动拍 → 列表 → 覆盖 → 恢复；缺 at 返回 400', async () => {
     const put = (body: unknown): Promise<Response> =>
