@@ -48,6 +48,19 @@ export default defineConfig({
   // 单入口：只有 index.html。阅读页跟着主路由 lazy 加载，不再单独打包一个 HTML。
   build: {
     // 默认只以 index.html 为入口（阅读页不在这里列第二个 input）。
+    rollupOptions: {
+      output: {
+        // React 和 core 都很少随界面改：单独抽出去，改阅读页时用户只需重下 UI chunk。
+        // 不要把 pdfjs / jszip 也塞进来——它们已经按需加载，强行合并反而会把大包拖到首屏。
+        manualChunks(id) {
+          const path = id.replace(/\\/g, '/')
+          if (path.includes('/node_modules/react/') || path.includes('/node_modules/react-dom/') || path.includes('/node_modules/react-router')) {
+            return 'vendor-react'
+          }
+          if (path.includes('/src/core/')) return 'app-core'
+        },
+      },
+    },
   },
   server: {
     // 端口固定死，别让 vite 在占用时自动换到 5174。

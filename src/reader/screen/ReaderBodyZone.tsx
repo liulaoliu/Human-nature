@@ -1,14 +1,21 @@
-import { useMemo } from 'react'
+import { lazy, Suspense, useMemo } from 'react'
 import { lemmaOf } from '../../core/vocab'
-import SessionHost from '../SessionHost'
 import ReaderOverlaysHost from '../ReaderOverlaysHost'
-import GoldenPanel from '../panels/GoldenPanel'
-import Composer from '../panels/Composer'
 import ReaderArticle from '../ReaderArticle'
 import type { ReaderScreenProps } from '../ReaderScreen'
 import { productionReviewCounts } from '../../core/productionHistory'
 import { productionTargetCandidates } from '../../core/production'
 import { bodyMode } from './bodyMode'
+import { hasActiveSession } from './sessionActive'
+
+/**
+ * 会话面板整块按需加载：没开背词 / 考试 / 写作时，不把这一大组 UI 塞进首屏 chunk。
+ * 面板本身仍是条件渲染，Suspense 的 fallback 只在第一次打开会话时出现一瞬。
+ */
+const SessionHost = lazy(() => import('../SessionHost'))
+/** 金句课和新文章编辑器都是整页功能，首屏不打开就不该下载。 */
+const GoldenPanel = lazy(() => import('../panels/GoldenPanel'))
+const Composer = lazy(() => import('../panels/Composer'))
 
 /**
  * 正文槽位：会话面板路由 + 各类覆盖层 + 新建文章 + 正文。
@@ -179,6 +186,19 @@ export default function ReaderBodyZone(props: ReaderScreenProps & { panelScrollK
     hasDoc: !!doc,
   })
   const bodyVisible = !studyQueue && !browseAll && !browseArticle && !examActive && !writingOpen && !golden.open
+  const sessionActive = hasActiveSession({
+    productionOpen: !!props.production.open,
+    studyQueue,
+    quizSetupOpen: !!quizApi.setupOpen,
+    quizWarmup: quizApi.warmup,
+    quizQueue: quizApi.queue,
+    quickQueue: quickApi.queue,
+    dictQueue: dictApi.queue,
+    listeningOpen: !!listenApi.open,
+    listeningQuiz: listenApi.quiz,
+    writingOpen,
+    backOpen: !!props.services.backApi.open,
+  })
 
   return (
     <>
@@ -186,50 +206,51 @@ export default function ReaderBodyZone(props: ReaderScreenProps & { panelScrollK
         <p className="muted">没取到 articles.json（要 http://localhost 打开且文件存在）。可直接把正文粘在下面。</p>
       )}
 
-      <SessionHost
-        items={library.items}
-        speak={speak}
-        resetSpeech={resetSpeech}
-        ttsState={ttsState}
-        playDictItem={playDictItem}
-        study={{ api: studyApi, grandSeconds: studyGrandSeconds, newLimit, newToday, onNewLimitChange: setNewLimit }}
-        quiz={quizApi}
-        quizArticleAvailable={articleQuizCount}
-        quick={quickApi}
-        dict={dictApi}
-        listening={{
-          api: listenApi,
-          transcript: doc ? doc.sentences.map((s) => s.text).join(' ') : null,
-          readingAll,
-          readMode: listenReadMode,
-          onToggleRead: readingAll ? stopReadAll : startReadAll,
-          onClose: () => {
-            setListenOpen(false)
-            setListenReadMode(false)
-          },
-        }}
-        writing={writingApi}
-        writingActions={props.writingActions}
-        back={props.services.backApi}
-        production={props.production}
-        productionActions={props.productionActions}
-        drillWriting={{
-          writingHistory: props.services.writingHistory,
-          setWritingHistory: props.services.setWritingHistory,
-          flash,
-          recordActivity: props.learning.recordActivity,
-          articleId: articleIdentity,
-          articleTitle,
-        }}
-      />
+      {sessionActive && (
+        <Suspense fallback={null}>
+          <SessionHost
+            items={library.items}
+            speak={speak}
+            resetSpeech={resetSpeech}
+            ttsState={ttsState}
+            playDictItem={playDictItem}
+            study={{ api: studyApi, grandSeconds: studyGrandSeconds, newLimit, newToday, onNewLimitChange: setNewLimit }}
+            quiz={quizApi}
+            quizArticleAvailable={articleQuizCount}
+            quick={quickApi}
+            dict={dictApi}
+            listening={{
+              api: listenApi,
+              transcript: doc ? doc.sentences.map((s) => s.text).join(' ') : null,
+              readingAll,
+              readMode: listenReadMode,
+              onToggleRead: readingAll ? stopReadAll : startReadAll,
+              onClose: () => {
+                setListenOpen(false)
+                setListenReadMode(false)
+              },
+            }}
+            writing={writingApi}
+            writingActions={props.writingActions}
+            back={props.services.backApi}
+            production={props.production}
+            productionActions={props.productionActions}
+            drillWriting={{
+              writingHistory: props.services.writingHistory,
+              setWritingHistory: props.services.setWritingHistory,
+              flash,
+              recordActivity: props.learning.recordActivity,
+              articleId: articleIdentity,
+              articleTitle,
+            }}
+          />
+        </Suspense>
+      )}
 
       {golden.open && (
-        <GoldenPanel
-          api={golden}
-          articleTitle={props.articleTitle}
-          onSpeak={speak}
-          actions={goldenActions}
-        />
+        <Suspense fallback={null}>
+          <GoldenPanel api={golden} articleTitle={props.articleTitle} onSpeak={speak} actions={goldenActions} />
+        </Suspense>
       )}
 
       <ReaderOverlaysHost
@@ -399,24 +420,26 @@ export default function ReaderBodyZone(props: ReaderScreenProps & { panelScrollK
       />
 
       {bodyVisible && body === 'composer' && (
-        <Composer
-          composing={composing}
-          onCancel={() => setComposing(() => false)}
-          title={newTitle}
-          onTitleChange={setNewTitle}
-          book={newBook}
-          onBookChange={setNewBook}
-          manual={manual}
-          onManualChange={setManual}
-          pdfRange={pdfRange}
-          onPdfRangeChange={setPdfRange}
-          importing={importing}
-          onImportFiles={(files) => void onImportFiles(files)}
-          onPickPdf={(f) => void onPickPdf(f)}
-          onPickEpub={(f) => void onPickEpub(f)}
-          onCleanupPrompt={() => void copyCleanupPrompt(manual, '「创建文章」')}
-          onCreate={() => void createArticle()}
-        />
+        <Suspense fallback={null}>
+          <Composer
+            composing={composing}
+            onCancel={() => setComposing(() => false)}
+            title={newTitle}
+            onTitleChange={setNewTitle}
+            book={newBook}
+            onBookChange={setNewBook}
+            manual={manual}
+            onManualChange={setManual}
+            pdfRange={pdfRange}
+            onPdfRangeChange={setPdfRange}
+            importing={importing}
+            onImportFiles={(files) => void onImportFiles(files)}
+            onPickPdf={(f) => void onPickPdf(f)}
+            onPickEpub={(f) => void onPickEpub(f)}
+            onCleanupPrompt={() => void copyCleanupPrompt(manual, '「创建文章」')}
+            onCreate={() => void createArticle()}
+          />
+        </Suspense>
       )}
 
       {bodyVisible && body === 'loading' && (
