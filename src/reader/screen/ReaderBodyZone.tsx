@@ -2,6 +2,7 @@ import { lazy, Suspense, useMemo } from 'react'
 import { lemmaOf } from '../../core/vocab'
 import ReaderOverlaysHost from '../ReaderOverlaysHost'
 import ReaderArticle from '../ReaderArticle'
+import Composer from '../panels/Composer'
 import type { ReaderScreenProps } from '../ReaderScreen'
 import { productionReviewCounts } from '../../core/productionHistory'
 import { productionTargetCandidates } from '../../core/production'
@@ -13,9 +14,8 @@ import { hasActiveSession } from './sessionActive'
  * 面板本身仍是条件渲染，Suspense 的 fallback 只在第一次打开会话时出现一瞬。
  */
 const SessionHost = lazy(() => import('../SessionHost'))
-/** 金句课和新文章编辑器都是整页功能，首屏不打开就不该下载。 */
+/** 金句课整页功能，首屏不打开就不该下载。 */
 const GoldenPanel = lazy(() => import('../panels/GoldenPanel'))
-const Composer = lazy(() => import('../panels/Composer'))
 
 /**
  * 正文槽位：会话面板路由 + 各类覆盖层 + 新建文章 + 正文。
@@ -420,26 +420,24 @@ export default function ReaderBodyZone(props: ReaderScreenProps & { panelScrollK
       />
 
       {bodyVisible && body === 'composer' && (
-        <Suspense fallback={null}>
-          <Composer
-            composing={composing}
-            onCancel={() => setComposing(() => false)}
-            title={newTitle}
-            onTitleChange={setNewTitle}
-            book={newBook}
-            onBookChange={setNewBook}
-            manual={manual}
-            onManualChange={setManual}
-            pdfRange={pdfRange}
-            onPdfRangeChange={setPdfRange}
-            importing={importing}
-            onImportFiles={(files) => void onImportFiles(files)}
-            onPickPdf={(f) => void onPickPdf(f)}
-            onPickEpub={(f) => void onPickEpub(f)}
-            onCleanupPrompt={() => void copyCleanupPrompt(manual, '「创建文章」')}
-            onCreate={() => void createArticle()}
-          />
-        </Suspense>
+        <Composer
+          composing={composing}
+          onCancel={() => setComposing(() => false)}
+          title={newTitle}
+          onTitleChange={setNewTitle}
+          book={newBook}
+          onBookChange={setNewBook}
+          manual={manual}
+          onManualChange={setManual}
+          pdfRange={pdfRange}
+          onPdfRangeChange={setPdfRange}
+          importing={importing}
+          onImportFiles={(files) => void onImportFiles(files)}
+          onPickPdf={(f) => void onPickPdf(f)}
+          onPickEpub={(f) => void onPickEpub(f)}
+          onCleanupPrompt={() => void copyCleanupPrompt(manual, '「创建文章」')}
+          onCreate={() => void createArticle()}
+        />
       )}
 
       {bodyVisible && body === 'loading' && (
