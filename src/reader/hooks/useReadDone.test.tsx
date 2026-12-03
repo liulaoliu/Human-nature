@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { useReadDone } from './useReadDone'
 import { installFakeStorage } from '../testStorage'
+import { LEARNING_KEYS } from '../../core/learning'
 
 /**
  * 本机存储：jsdom 里取不到 / Node 26 自带只读全局，统一换成假 storage（见 testStorage.ts）。
@@ -76,5 +77,14 @@ describe('useReadDone', () => {
     first.unmount()
     const second = renderHook(() => useReadDone({ ...baseProps, flash }))
     expect(second.result.current.articleReadDay).toBe('2026-10-15')
+  })
+
+  it('本机存储是坏形状（不是数组）→ 回到空记录，不崩', () => {
+    localStorage.setItem(LEARNING_KEYS.readDone, JSON.stringify({ oops: true }))
+    const { result } = renderHook(() => useReadDone({ ...baseProps, flash: vi.fn() }))
+    expect(result.current.readDone).toEqual([])
+    expect(result.current.readDays).toEqual({})
+    expect(result.current.todayReadDone).toEqual([])
+    expect(result.current.articleReadDay).toBeNull()
   })
 })

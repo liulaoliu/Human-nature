@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { installFakeStorage } from '../testStorage'
 import { useWriting, type UseWritingParams } from './useWriting'
+import { LEARNING_KEYS } from '../../core/learning'
 
 const DRAFT_KEY = 'reader:writingDraft'
 
@@ -70,6 +71,12 @@ describe('useWriting：草稿恢复（外部数据守卫）', () => {
     const { result } = renderHook(() => useWriting(params()))
     act(() => result.current.setText('new text'))
     await waitFor(() => expect(JSON.parse(localStorage.getItem(DRAFT_KEY) ?? '{}').text).toBe('new text'))
+  })
+
+  it('写作历史是坏形状（不是数组）→ 回到空历史，不崩', () => {
+    localStorage.setItem(LEARNING_KEYS.writingHistory, JSON.stringify({ oops: true }))
+    const { result } = renderHook(() => useWriting(params()))
+    expect(result.current.history).toEqual([])
   })
 })
 

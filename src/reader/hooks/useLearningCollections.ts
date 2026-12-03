@@ -6,8 +6,8 @@ import type { BackTranslationRecord } from '../../core/backTranslate'
 import { normalizeBackTranslationRecords } from '../../core/backTranslate'
 import type { GoldenDrillRecord } from '../../core/goldenProgress'
 import { normalizeGoldenDrills } from '../../core/goldenProgress'
-import { LEARNING_KEYS, normalizeLearningSection } from '../../core/learning'
-import type { KindStats, LearningData, LearningSection, RetellRecord, StudiedDay } from '../../core/learning'
+import { LEARNING_KEYS } from '../../core/learning'
+import type { KindStats, RetellRecord, StudiedDay } from '../../core/learning'
 import type { WritingErrorProgress } from '../../core/writingErrorProgress'
 import { normalizeWritingErrorProgress } from '../../core/writingErrorProgress'
 import { normalizeProductionProgress } from '../../core/productionHistory'
@@ -15,18 +15,11 @@ import type { MistakeEntry } from '../../core/mistakes'
 import type { PracticeRecord } from '../../core/practice'
 import type { PickSession, StudyDay } from '../../core/vocabStats'
 import type { LearningCollectionSetters, LearningCollectionsSnapshot } from './learningDataTypes'
+import { parseLearningSection } from '../learningParse'
 import { useLocalStorageState } from './useLocalStorageState'
 
 /** 每个 section 一个 key：坏 JSON / 坏形状都在这里回到空值，业务只收好数据。 */
-function parseSection<K extends LearningSection>(key: K) {
-  return (raw: string): LearningData[K] => {
-    try {
-      return normalizeLearningSection(key, JSON.parse(raw))
-    } catch {
-      return normalizeLearningSection(key, null)
-    }
-  }
-}
+const parseSection = parseLearningSection
 
 /**
  * 学习记录的落盘层：每个集合一个 localStorage 键，解析守卫也在这里。

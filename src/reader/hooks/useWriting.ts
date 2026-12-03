@@ -4,6 +4,7 @@ import { pickRevisionTargets, revisionGate, WRITING_LOOP_POLICY } from '../../co
 import { removeWritingHistory, type WritingHistoryFilter } from '../../core/writingHistory'
 import { getSentenceLanguages } from '../../core/language'
 import { LEARNING_KEYS } from '../../core/learning'
+import { parseLearningSection } from '../learningParse'
 import { useLocalStorageState } from './useLocalStorageState'
 
 /** 仿写草稿（范句 / 作答 / 任务 / 必须用的词块）持久化：刷新不丢。 */
@@ -62,7 +63,9 @@ export function useWriting({
   const [text, setText] = useState(() => loadWritingDraft().text)
   const [mustUse, setMustUse] = useState<string[]>(() => loadWritingDraft().mustUse)
   const [feedback, setFeedback] = useState<WritingFeedback | null>(null)
-  const [history, setHistory] = useLocalStorageState<WritingRecord[]>(LEARNING_KEYS.writingHistory, [])
+  const [history, setHistory] = useLocalStorageState<WritingRecord[]>(LEARNING_KEYS.writingHistory, [], {
+    parse: parseLearningSection('writingHistory'),
+  })
 
   /** 打开仿写训练（范句默认用当前选中句；也支持从金句课带 model + mustUse）。 */
   const start = useCallback(

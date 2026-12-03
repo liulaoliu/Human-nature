@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react'
 import { addReadDone, readDayOf, readDoneOn, removeReadDone, type ReadDone } from '../../core/goals'
 import { LEARNING_KEYS } from '../../core/learning'
+import { parseLearningSection } from '../learningParse'
 import { useLocalStorageState } from './useLocalStorageState'
 
 /**
@@ -44,7 +45,9 @@ export function useReadDone({
   todayKey,
   flash,
 }: UseReadDoneParams): UseReadDoneResult {
-  const [readDone, setReadDone] = useLocalStorageState<ReadDone[]>(LEARNING_KEYS.readDone, [])
+  const [readDone, setReadDone] = useLocalStorageState<ReadDone[]>(LEARNING_KEYS.readDone, [], {
+    parse: parseLearningSection('readDone'),
+  })
 
   /**
    * 记「读完这篇」。**同一篇只记第一次**：已在某天读过就不再计入
