@@ -375,6 +375,7 @@ HybridRepo / LearningRepo（adapters：SQLite 优先，IndexedDB/localStorage �
 server/storeApi.ts（路由，不认识具体 DB）
       ↓ 同一组方法：loadVocab / saveVocab / listArticles / saveArticle / loadLearning / saveLearning…
 server/sqliteStore.ts（词库/文章/快照/导出）
+server/sqliteMigrations.ts（schema 逐版本迁移，含老列回填）
 server/sqliteLearning.ts（学习记录 section 读写）
 server/sqliteBackup.ts（迁移前 / 每日整库备份）
 server/sqliteUtil.ts（事务与字段转换）
@@ -387,7 +388,7 @@ server/sqliteUtil.ts（事务与字段转换）
   `loadVocab / saveVocab / listSnapshots / listArticles / saveArticle / removeArticle /
   exportAll / checkpoint` 这组方法签名，然后让 `storeApi.js` 改用它。
 - 前端 `HybridRepo` 不需要改：它只认 HTTP 契约和 `/api/store/health`。
-- **不是“零成本”**：`sqliteStore.js` 里的 `PRAGMA user_version`、`INSERT OR REPLACE`、
+- **不是“零成本”**：`sqliteMigrations.ts` / `sqliteStore.ts` 里的 `PRAGMA user_version`、`INSERT OR REPLACE`、
   `wal_checkpoint`、JSON 列都是 SQLite 方言；派生表的 SQL 大部分是标准 SQL，但迁移脚本要重写。
 - 端口是**领域仓储**，不是通用 CRUD 生成器：词库、文章、录音各有自己的语义；
   这比“一个万能 KV 表”更难被某个 DB 绑死，也更能保证业务约束。

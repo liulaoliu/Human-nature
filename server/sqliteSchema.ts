@@ -396,7 +396,7 @@ CREATE INDEX IF NOT EXISTS idx_golden_drill_records_article ON golden_drill_reco
  * （2026-10-29 实测：本科 3 条金句课批改 reload 后全变成普通仿写）。
  * 补 `source` / `sentence_id` / `exam_id` 三列；老记录 source 为空 = 普通仿写。
  *
- * 实际补列在 `sqliteStore.migrate` 里用 `addWritingColumns` 做（放在 v7 baseline 之前：
+ * 实际补列在 `sqliteMigrations.ts` 里用 `addWritingColumns` 做（放在 v7 baseline 之前：
  * 迁移过程中就会读 `writing_records`，不能等到 v10 才补）。
  */
 
