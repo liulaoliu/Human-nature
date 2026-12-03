@@ -59,10 +59,41 @@ export interface ArticleMeta {
   updatedAt: string
 }
 
+/** 一页目录。`nextCursor` 为 `null` 表示到头了（`hasMore` 一定也是 false）。 */
+export interface ArticleMetaPage {
+  articles: ArticleMeta[]
+  nextCursor: string | null
+  hasMore: boolean
+}
+
+/** 书目录的一项：`book: null` = 没归到书的（客户端显示成「单篇」）。 */
+export interface BookSummary {
+  book: string | null
+  count: number
+}
+
+/**
+ * 目录分页的参数。`book` 三态：
+ *   · 不传 → 所有书；· `''` → 没归到书的（「单篇」）；· 有值 → 那一本。
+ * `cursor` 是上一页返回的 `nextCursor`（`null` / 不传 = 第一页）。
+ */
+export interface ArticleMetaQuery {
+  book?: string
+  cursor?: string | null
+  limit: number
+}
+
 export interface ArticleRepoPort {
   list(): Promise<SavedArticle[]>
   /** 轻量目录：不取正文，文章很多时首屏只拿这个。 */
   listMeta?(): Promise<ArticleMeta[]>
+  /**
+   * 按书 + 游标取**一页**目录（首屏只拉当前书，其余按需）。
+   * 不支持分页的实现可以不写，调用方回退到 `listMeta()`。
+   */
+  listMetaPage?(query: ArticleMetaQuery): Promise<ArticleMetaPage>
+  /** 书目录 + 每本文章数（`/books`）。不支持时调用方回退到 `listMeta()` 自己数。 */
+  listBooks?(): Promise<BookSummary[]>
   get(id: string): Promise<SavedArticle | null>
   save(article: SavedArticle): Promise<void>
   remove(id: string): Promise<void>

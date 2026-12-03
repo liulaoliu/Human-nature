@@ -1,4 +1,12 @@
-import type { ArticleMeta, ArticleRepoPort, SavedArticle } from '../core/ports'
+import type {
+  ArticleMeta,
+  ArticleMetaPage,
+  ArticleMetaQuery,
+  ArticleRepoPort,
+  BookSummary,
+  SavedArticle,
+} from '../core/ports'
+import { pageMeta, summarizeBooks } from '../core/articleMetaPaging'
 import { storeHealth, storeRequest } from './storeApi'
 import { HybridMode } from './hybridMode'
 
@@ -304,6 +312,58 @@ export class HybridArticleRepo implements ArticleRepoPort {
         updatedAt: a.updatedAt,
       }))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  }
+
+  /**
+   * 按书 + 游标取一页目录。
+   *
+   * 在线：`GET /articles/meta?book=&cursor=&limit=`（SQL keyset，代价与页码无关）。
+   * 离线：拿本地镜像全量后用 `core/articleMetaPaging.pageMeta()` 算同一页 ——
+   * 两边的顺序与游标格式由 `articleMetaPaging.contract.test.ts` 钉成同一种。
+   */
+  async listMetaPage(query: ArticleMetaQuery): Promise<ArticleMetaPage> {
+    if (await this.useSqlite()) {
+      try {
+        const qs = new URLSearchParams()
+        // 三态：不传 = 全部；`book=`（空串）必须**照样发出去**，那才是「单篇」。
+        if (query.book !== undefined) qs.set('book', query.book)
+        if (query.cursor) qs.set('cursor', query.cursor)
+        qs.set('limit', String(query.limit))
+        const r = await storeRequest<ArticleMetaPage>(`/articles/meta?${qs.toString()}`)
+        const syncById = new Map((await this.local.listSync()).map((m) => [m.id, m]))
+        // 删除失败留下的墓碑：服务端还没删掉，也不能先放回目录。
+        const articles = r.articles.filter((a) => !syncById.get(a.id)?.pendingDelete)
+        return { articles, nextCursor: r.nextCursor, hasMore: r.hasMore }
+      } catch {
+        this.hybrid.fail()
+      }
+    }
+    return pageMeta(await this.localMetas(), query)
+  }
+
+  /** 书目录：在线走 `/books`（SQL `GROUP BY book`），离线自己数本地镜像。 */
+  async listBooks(): Promise<BookSummary[]> {
+    if (await this.useSqlite()) {
+      try {
+        const r = await storeRequest<{ books: BookSummary[] }>('/books')
+        return r.books
+      } catch {
+        this.hybrid.fail()
+      }
+    }
+    return summarizeBooks(await this.localMetas())
+  }
+
+  /** 本地镜像 → 目录行（不带正文，和 `/articles/meta` 同形）。 */
+  private async localMetas(): Promise<ArticleMeta[]> {
+    return (await this.local.list()).map((a) => ({
+      id: a.id,
+      title: a.title,
+      ...(a.book ? { book: a.book } : {}),
+      sourceKey: a.sourceKey,
+      ...(a.createdAt ? { createdAt: a.createdAt } : {}),
+      updatedAt: a.updatedAt,
+    }))
   }
 
   async list(): Promise<SavedArticle[]> {
