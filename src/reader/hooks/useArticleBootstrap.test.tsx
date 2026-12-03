@@ -29,15 +29,23 @@ afterEach(() => {
 })
 
 describe('useArticleBootstrap', () => {
-  it('先迁移再取列表，同时加载内置目录', async () => {
+  it('先取列表，再把对账放到后台；内置目录并行加载', async () => {
+    const calls: string[] = []
     const list = [{ id: 'a1', title: 'A', sentences: [] }]
-    mocks.list.mockResolvedValue(list)
+    mocks.list.mockImplementation(async () => {
+      calls.push('list')
+      return list
+    })
+    mocks.reconcile.mockImplementation(async () => {
+      calls.push('reconcile')
+    })
     mockBookFetch()
 
     const { result } = renderHook(() => useArticleBootstrap())
     await waitFor(() => expect(result.current.savedLoaded).toBe(true))
+    await waitFor(() => expect(mocks.reconcile).toHaveBeenCalled())
 
-    expect(mocks.reconcile).toHaveBeenCalled()
+    expect(calls[0]).toBe('list')
     expect(result.current.saved).toEqual(list)
     expect(result.current.articles.current).toBeTruthy()
     await waitFor(() => expect(result.current.book).toEqual({ books: [] }))
@@ -52,8 +60,7 @@ describe('useArticleBootstrap', () => {
 
     const { result } = renderHook(() => useArticleBootstrap())
     await waitFor(() => expect(result.current.savedLoaded).toBe(true))
-
-    expect(warn).toHaveBeenCalledWith('[文章] 启动迁移失败', expect.any(Error))
+    await waitFor(() => expect(warn).toHaveBeenCalledWith('[文章] 启动迁移失败', expect.any(Error)))
     expect(result.current.saved).toEqual([])
   })
 

@@ -20,13 +20,35 @@ export function useArticleBootstrap(onError?: (message: string) => void) {
   useEffect(() => {
     const ar = createArticleRepo()
     articles.current = ar
-    void (async () => {
-      // 先把本地兜底补进 SQLite（失败不阻塞列表：list 会合并本地较新的版本）
-      try {
-        await ar.reconcile?.()
-      } catch (e) {
-        console.warn('[文章] 启动迁移失败', e)
+    let alive = true
+    let cancelReconcile: (() => void) | null = null
+
+    /** 对账会拉整库文章并逐篇写本地镜像，放到首屏之后，别和正文加载抢主线程。 */
+    const scheduleReconcile = () => {
+      const run = () => {
+        if (!alive) return
+        void ar
+          .reconcile?.()
+          .catch((e) => {
+            console.warn('[文章] 启动迁移失败', e)
+          })
       }
+      const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts: { timeout: number }) => number })
+        .requestIdleCallback
+      if (typeof ric === 'function') {
+        const id = ric(run, { timeout: 2000 })
+        cancelReconcile = () => {
+          ;(globalThis as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(id)
+        }
+        return
+      }
+      const id = window.setTimeout(run, 0)
+      cancelReconcile = () => window.clearTimeout(id)
+    }
+
+    void (async () => {
+      // 先取列表：它是「恢复上次文章 / 建立文章索引」的启动门禁；
+      // 对账只是修复本地镜像，不能挡在列表前面（服务端有几十篇时能多等一两秒）。
       try {
         setSaved(await ar.list())
       } catch (e) {
@@ -34,15 +56,23 @@ export function useArticleBootstrap(onError?: (message: string) => void) {
         onError?.('已保存文章读取失败：列表可能不完整；请先导出备份，再刷新重试')
       } finally {
         setSavedLoaded(true)
+        scheduleReconcile()
       }
     })()
     fetch(`${import.meta.env.BASE_URL}articles.json`)
       .then((x) => (x.ok ? x.json() : Promise.reject(new Error(String(x.status)))))
-      .then((b: ArticleBook) => setBook(b))
+      .then((b: ArticleBook) => {
+        if (alive) setBook(b)
+      })
       .catch((e) => {
         console.warn('[文章] 内置目录加载失败', e)
-        setBookError(true)
+        if (alive) setBookError(true)
       })
+
+    return () => {
+      alive = false
+      cancelReconcile?.()
+    }
   }, [onError])
 
   return { book, bookError, saved, setSaved, savedLoaded, articles }
