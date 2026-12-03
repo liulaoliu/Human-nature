@@ -216,7 +216,7 @@ export default function ReaderApp() {
    * 词库自动补全的**唯一写入口**（语言点收藏 + 离线例句 + 词典词形归并）。
    * 纯计划与幂等保证在 core/libraryAutoFill.ts；接线与「不写第二个 effect」的约定在同名 hook 里。
    */
-  const dictReady = useDictionary()
+  const dictReady = useDictionary(!!doc)
   const { lookupTatoeba, tatoebaReady } = useLibraryAutoFill({
     sentences: doc?.sentences ?? null,
     saved,
@@ -225,6 +225,7 @@ export default function ReaderApp() {
     libraryLoaded,
     persist,
     dict: dictReady ? dictionary() : null,
+    enabled: !!doc,
   })
 
   /** 记录今天新引入了一个词（用于每日配额；跨天由 useReaderPrefs 的 serialize 归零）。 */
@@ -526,6 +527,9 @@ export default function ReaderApp() {
     activity,
     practice,
     journalDay: panels.journalDay,
+    journalOpen: panels.journalOpen,
+    exportOpen: panels.exportOpen,
+    browseOpen: panels.browseAll || panels.browseArticle,
   })
   const { articleQuizCount } = viewData
 

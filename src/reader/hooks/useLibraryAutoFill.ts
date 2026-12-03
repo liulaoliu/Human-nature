@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type MutableRefObject } from 'react'
+import { useCallback, useEffect, useState, type MutableRefObject } from 'react'
 import type { Sentence, VocabLibrary } from '../../types/document'
 import { autoFillLibrary } from '../../core/libraryAutoFill'
 import type { Ecdict } from '../../core/ecdict'
@@ -32,6 +32,11 @@ export interface UseLibraryAutoFillParams {
   persist: (library: VocabLibrary) => void
   /** 离线词典（就绪后给，null = 未加载）；词形归并也在同一个 effect 里做 */
   dict?: Ecdict | null
+  /**
+   * 正文挂载后才启用（默认 true，供单测）。
+   * 关掉时连「扫已保存文章的语言点」都不做——这一步以前在首屏渲染里跑，会拖慢正文。
+   */
+  enabled?: boolean
 }
 
 export interface UseLibraryAutoFillResult {
@@ -39,8 +44,6 @@ export interface UseLibraryAutoFillResult {
   lookupTatoeba: (it: { word: string; lemma: string }) => { text: string; translation?: string }[]
   /** 离线例句库是否就绪 */
   tatoebaReady: boolean
-  /** 当前待收藏的语言点条数（给面板/调试看） */
-  languagePointCount: number
 }
 
 export function useLibraryAutoFill({
@@ -51,6 +54,7 @@ export function useLibraryAutoFill({
   libraryLoaded,
   persist,
   dict,
+  enabled = true,
 }: UseLibraryAutoFillParams): UseLibraryAutoFillResult {
   /** 每篇文章收过的语言点签名（一篇只收一遍：删掉的条目不会自己回来） */
   const [langCollected, setLangCollected] = useLocalStorageState<Record<string, string>>('reader:langCollected', {})
@@ -65,6 +69,7 @@ export function useLibraryAutoFill({
 
   /** 离线例句库加载一次（没装就保持 false，功能降级不报错）。同样等空闲：6.6MB，别抢首屏。 */
   useEffect(() => {
+    if (!enabled) return
     let alive = true
     if (typeof fetch !== 'function') return
     const start = () => {
@@ -87,20 +92,18 @@ export function useLibraryAutoFill({
       // 这段本来就只跑在浏览器里，走 window 版本类型才准确。
       else window.clearTimeout(idleId)
     }
-  }, [])
-
-  /** 待收藏的语言点素材：已保存文章在前，当前这篇在后（同样的句子以当前原文为准） */
-  const languagePoints = useMemo(() => {
-    const others = saved.filter((a) => a.id !== articleIdentity)
-    const out = others.flatMap((a) => languagePointsOf(a.sentences, { articleId: a.id, fileName: a.id }))
-    if (articleIdentity && sentences) {
-      out.push(...languagePointsOf(sentences, { articleId: articleIdentity, fileName: articleIdentity }))
-    }
-    return out
-  }, [saved, sentences, articleIdentity])
+  }, [enabled])
 
   useEffect(() => {
-    if (!libraryLoaded) return
+    if (!enabled || !libraryLoaded) return
+    // 素材收集放在 effect 里：正文先画出来，再扫已保存文章；不再占首屏 render。
+    const others = saved.filter((a) => a.id !== articleIdentity)
+    const languagePoints = others.flatMap((a) =>
+      languagePointsOf(a.sentences, { articleId: a.id, fileName: a.id }),
+    )
+    if (articleIdentity && sentences) {
+      languagePoints.push(...languagePointsOf(sentences, { articleId: articleIdentity, fileName: articleIdentity }))
+    }
     const out = autoFillLibrary(libraryRef.current, {
       langPoints: languagePoints,
       collected: langCollected,
@@ -109,7 +112,20 @@ export function useLibraryAutoFill({
     })
     if (!out.libraryUntouched) persist(out.library)
     if (!out.collectedUntouched) setLangCollected(out.collected)
-  }, [libraryLoaded, languagePoints, langCollected, tatoebaReady, lookupTatoeba, persist, setLangCollected, libraryRef, dict])
+  }, [
+    enabled,
+    libraryLoaded,
+    saved,
+    sentences,
+    articleIdentity,
+    langCollected,
+    tatoebaReady,
+    lookupTatoeba,
+    persist,
+    setLangCollected,
+    libraryRef,
+    dict,
+  ])
 
-  return { lookupTatoeba, tatoebaReady, languagePointCount: languagePoints.length }
+  return { lookupTatoeba, tatoebaReady }
 }

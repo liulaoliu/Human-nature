@@ -27,6 +27,10 @@ export interface UseReaderViewDataParams {
   practice: PracticeRecord[]
   /** 学习日志当前选中的日期 */
   journalDay: string
+  /** 面板是否真的打开：没打开就不扫全库文章 / 正文。默认 true，保持纯派生接口可单测。 */
+  journalOpen?: boolean
+  exportOpen?: boolean
+  browseOpen?: boolean
 }
 
 /**
@@ -49,6 +53,9 @@ export function useReaderViewData({
   activity,
   practice,
   journalDay,
+  journalOpen = true,
+  exportOpen = true,
+  browseOpen = true,
 }: UseReaderViewDataParams) {
   /** 仪表盘：各能力当前可用性 */
   const readyRows = useMemo(
@@ -95,9 +102,18 @@ export function useReaderViewData({
     }),
     [studiedDays, libraryItems, saved, activity, practice],
   )
-  const journalAllDays = useMemo(() => journalDays(journalInput), [journalInput])
-  const journalData = useMemo(() => buildJournalDay(journalInput, journalDay), [journalInput, journalDay])
-  const journalSummaryRows = useMemo(() => journalSummary(journalInput), [journalInput])
+  const journalAllDays = useMemo(() => (journalOpen ? journalDays(journalInput) : []), [journalOpen, journalInput])
+  const journalData = useMemo(
+    () =>
+      journalOpen
+        ? buildJournalDay(journalInput, journalDay)
+        : { day: journalDay, studied: [], addedWords: [], addedLanguages: [], activity: {}, practice: [] },
+    [journalOpen, journalInput, journalDay],
+  )
+  const journalSummaryRows = useMemo(
+    () => (journalOpen ? journalSummary(journalInput) : []),
+    [journalOpen, journalInput],
+  )
   const journalHeat = useMemo(() => {
     const counts: Record<string, number> = {}
     for (const a of activity) counts[a.day] = dayTotal(a)
@@ -105,16 +121,15 @@ export function useReaderViewData({
   }, [activity])
 
   /** 打印面板：已保存文章 + 每篇正文里的 lemma（老数据兜底；新数据走按篇条目）。 */
-  const exportArticles = useMemo(
-    () =>
-      saved.map((a) => {
-        const lemmas = new Set<string>()
-        for (const s of a.sentences) for (const w of wordSpans(s.text)) lemmas.add(lemmaOf(w.text))
-        const aliases = [a.sourceKey, a.title].filter((x): x is string => !!x && x !== a.id)
-        return { id: a.id, title: a.title, aliases, lemmas }
-      }),
-    [saved],
-  )
+  const exportArticles = useMemo(() => {
+    if (!exportOpen && !browseOpen) return []
+    return saved.map((a) => {
+      const lemmas = new Set<string>()
+      for (const s of a.sentences) for (const w of wordSpans(s.text)) lemmas.add(lemmaOf(w.text))
+      const aliases = [a.sourceKey, a.title].filter((x): x is string => !!x && x !== a.id)
+      return { id: a.id, title: a.title, aliases, lemmas }
+    })
+  }, [exportOpen, browseOpen, saved])
 
   /** 文章测验可出题数（设置面板提示用）。 */
   const articleQuizCount = useMemo(

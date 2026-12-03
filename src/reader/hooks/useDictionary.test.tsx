@@ -64,4 +64,17 @@ describe('useDictionary', () => {
     await new Promise((r) => setTimeout(r, 400))
     expect(load).not.toHaveBeenCalled()
   })
+
+  it('正文没挂载前不加载；正文出现后才开始', async () => {
+    ready.mockReturnValue(false)
+    load.mockResolvedValue(true)
+    const { result, rerender } = renderHook((enabled: boolean) => useDictionary(enabled), {
+      initialProps: false,
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(load).not.toHaveBeenCalled()
+    rerender(true)
+    await waitFor(() => expect(result.current).toBe(true))
+    expect(load).toHaveBeenCalledTimes(1)
+  })
 })

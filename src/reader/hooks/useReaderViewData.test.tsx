@@ -93,6 +93,25 @@ describe('useReaderViewData：学习日志 / 打印索引 / 测验数', () => {
     expect(row.lemmas.has('fast')).toBe(true)
   })
 
+  it('日志 / 打印面板没打开时不算全库文章，热力图仍可用', () => {
+    const { result } = renderHook(() =>
+      useReaderViewData(
+        params({
+          activity: [{ day: '2026-10-19', counts: { read: 2 } }],
+          saved: [{ id: 'a1', title: 'A', sentences: [sentenceFixture('s1', 'Run fast, run far.')] }],
+          journalOpen: false,
+          exportOpen: false,
+          browseOpen: false,
+        }),
+      ),
+    )
+    expect(result.current.journalAllDays).toEqual([])
+    expect(result.current.journalSummaryRows).toEqual([])
+    expect(result.current.journalData.addedWords).toEqual([])
+    expect(result.current.exportArticles).toEqual([])
+    expect(result.current.journalHeat.cells.length).toBe(13)
+  })
+
   it('文章测验可出题数：空文章 0，有句子大于 0', () => {
     const empty = renderHook(() => useReaderViewData(params()))
     expect(empty.result.current.articleQuizCount).toBe(0)

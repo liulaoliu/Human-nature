@@ -20,10 +20,10 @@ function whenIdle(fn: () => void): () => void {
 }
 
 /** 启动时加载离线词典；返回是否就绪（没有数据文件就一直 false，功能自动降级）。 */
-export function useDictionary(): boolean {
+export function useDictionary(enabled = true): boolean {
   const [ready, setReady] = useState(dictionaryReady())
   useEffect(() => {
-    if (ready) return
+    if (ready || !enabled) return
     let alive = true
     const cancel = whenIdle(() => {
       void loadDictionary().then((ok) => {
@@ -34,6 +34,6 @@ export function useDictionary(): boolean {
       alive = false
       cancel()
     }
-  }, [ready])
+  }, [enabled, ready])
   return ready
 }
