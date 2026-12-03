@@ -16,6 +16,9 @@ export interface ReaderToolbarHostProps {
   book: ArticleBook | null
   saved: SavedArticle[]
   savedGroups: [string, SavedArticle[]][]
+  savedBooks: [string, number][]
+  savedBook: string
+  onSavedBookChange: (value: string) => void
   /** 文章标识 → 第一次读完的日期键。 */
   readDays: Record<string, string>
   currentValue: string
@@ -118,6 +121,9 @@ export default function ReaderToolbarHost({
   book,
   saved,
   savedGroups,
+  savedBooks,
+  savedBook,
+  onSavedBookChange,
   readDays,
   currentValue,
   doc,
@@ -157,6 +163,9 @@ export default function ReaderToolbarHost({
       bookKeysCount={docApi.bookKeys.length}
       saved={saved}
       savedGroups={savedGroups}
+      savedBooks={savedBooks}
+      savedBook={savedBook}
+      onSavedBookChange={onSavedBookChange}
       shownKeys={docApi.shownKeys}
       readDays={readDays}
       currentValue={currentValue}

@@ -26,6 +26,10 @@ export interface ReaderToolbarProps {
   bookKeysCount: number
   saved: SavedArticle[]
   savedGroups: [string, SavedArticle[]][]
+  /** 已保存文章按书统计（不含「全部」），喂给顶栏书名筛选下拉。 */
+  savedBooks: [string, number][]
+  savedBook: string
+  onSavedBookChange: (value: string) => void
   shownKeys: string[]
   /** 文章标识 → 第一次读完的日期键（选择器里标「✓ 已读」并可只看未读） */
   readDays?: Record<string, string>
@@ -125,6 +129,9 @@ export default function ReaderToolbar({
   bookKeysCount,
   saved,
   savedGroups,
+  savedBooks,
+  savedBook,
+  onSavedBookChange,
   shownKeys,
   readDays,
   currentValue,
@@ -237,6 +244,23 @@ export default function ReaderToolbar({
           >
             ◀ 上一篇
           </button>
+        )}
+        {savedBooks.length > 1 && (
+          <select
+            className="tb-saved-book"
+            value={savedBook}
+            onChange={(e) => onSavedBookChange(e.target.value)}
+            title="按书 / 期次筛选已保存文章"
+          >
+            <option value="全部">
+              全部书（{savedBooks.reduce((n, [, count]) => n + count, 0)}）
+            </option>
+            {savedBooks.map(([name, count]) => (
+              <option key={name} value={name}>
+                {name}（{count}）
+              </option>
+            ))}
+          </select>
         )}
         {(book || saved.length > 0) && (
           <ArticlePicker

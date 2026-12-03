@@ -3,6 +3,7 @@ import ReaderToolbarHost from '../ReaderToolbarHost'
 import type { ReaderScreenProps } from '../ReaderScreen'
 import { productionReviewCounts } from '../../core/productionHistory'
 import { productionTargetCandidates } from '../../core/production'
+import { persistentString, useLocalStorageState } from '../hooks/useLocalStorageState'
 
 /**
  * 顶栏槽位：只把「文章管理 / 朗读 / 预生成 / 统计 / 显示设置」映射到 `ReaderToolbarHost`。
@@ -52,6 +53,17 @@ export default function ReaderToolbarZone(props: ReaderScreenProps) {
   const { speak, startReadAll, stopReadAll, readingAll } = props.speaking
   const { vocabMode, toggleVocabMode, vocabSeconds, sessionPickedRef, openSpeedRead, openBack } = props.services
   const { savedGroups, dayStats, totals } = props.derived
+  const savedBooks = useMemo<[string, number][]>(
+    () => savedGroups.map(([name, list]) => [name, list.length]),
+    [savedGroups],
+  )
+  const [savedBook, setSavedBook] = useLocalStorageState('reader:savedBook', '全部', persistentString)
+  const activeSavedBook =
+    savedBook === '全部' || savedGroups.some(([name]) => name === savedBook) ? savedBook : '全部'
+  const visibleSavedGroups = useMemo(
+    () => (activeSavedBook === '全部' ? savedGroups : savedGroups.filter(([name]) => name === activeSavedBook)),
+    [savedGroups, activeSavedBook],
+  )
   const { readDays } = props.learning
   const { aiTasksApi } = props.ai
   const { copyTranslateAll, copyAutoVocab } = aiTasksApi
@@ -78,7 +90,10 @@ export default function ReaderToolbarZone(props: ReaderScreenProps) {
       onEditionChange={setEdition}
       book={book}
       saved={saved}
-      savedGroups={savedGroups}
+      savedGroups={visibleSavedGroups}
+      savedBooks={savedBooks}
+      savedBook={activeSavedBook}
+      onSavedBookChange={setSavedBook}
       readDays={readDays}
       currentValue={currentValue}
       doc={doc}

@@ -47,6 +47,9 @@ function props(over: Partial<ReaderToolbarProps> = {}): ReaderToolbarProps {
     bookKeysCount: 0,
     saved: [],
     savedGroups: [],
+    savedBooks: [],
+    savedBook: '全部',
+    onSavedBookChange: noop,
     shownKeys: [],
     currentValue: '',
     onPickArticle: noop,
@@ -416,5 +419,29 @@ describe('ReaderToolbar：编辑态与显示设置', () => {
     )
     expect(container.querySelector('.picker')).toBeTruthy()
     expect(screen.getByRole('button', { name: /选择文章/ })).toBeTruthy()
+  })
+
+  it('多本书时渲染书名筛选下拉，选择后走回调', () => {
+    const onSavedBookChange = vi.fn()
+    renderInRouter(
+      <ReaderToolbar
+        {...props({
+          saved,
+          savedGroups: [
+            ['economist20260905', saved],
+            ['economist20260912', saved],
+          ],
+          savedBooks: [
+            ['economist20260905', 78],
+            ['economist20260912', 71],
+          ],
+          savedBook: '全部',
+          onSavedBookChange,
+        })}
+      />,
+    )
+    const select = screen.getByTitle('按书 / 期次筛选已保存文章')
+    fireEvent.change(select, { target: { value: 'economist20260912' } })
+    expect(onSavedBookChange).toHaveBeenCalledWith('economist20260912')
   })
 })

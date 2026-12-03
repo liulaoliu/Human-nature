@@ -291,6 +291,7 @@
 /* 顶栏里宽度会变的东西（下拉文字长短、状态文案、数字）统一固定宽度：
    按钮排列不再随文章标题 / 选中状态 / 计数变化而变。 */
 .reader-toolbar .tb-edition,
+.reader-toolbar .tb-saved-book,
 .reader-toolbar .tb-level,
 .reader-toolbar .tb-view,
 .reader-toolbar .tb-voice,
@@ -301,6 +302,7 @@
   overflow: hidden;
 }
 .reader-toolbar .tb-edition { width: 148px; }
+.reader-toolbar .tb-saved-book { width: 170px; }
 .reader-toolbar .tb-level { width: 112px; }
 .reader-toolbar .tb-view { width: 98px; }
 .reader-toolbar .tb-voice { width: 138px; }
