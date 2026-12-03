@@ -1,6 +1,170 @@
 # 交接记录
 
-最近一次：**2026-12-01** · 上一次：**2026-11-01**
+最近一次：**2026-12-03** · 上一次：**2026-12-01**
+
+## 2026-12-03（文章库扩容 / 首屏性能）
+
+> 给下一个接手的 agent：先读根目录 `AGENTS.md`、`docs/ARCHITECTURE.md`、`docs/TESTING.md`，
+> 再看本条和 `docs/PERF-NOTES.md §19`。这一轮只做了一半：**目录/正文分层已完成，真正的按书分页还没做。**
+
+### 当前状态
+
+- 分支 `main`，工作树干净，**HEAD `1eb68ca`，本地比 `origin/main` 领先 20 个提交，尚未 push**。
+- 无 schema 变化；没有新增 HTML 入口 / 路由。
+- 实时数据：**1,033 篇已保存文章 / 14 本书**（13 期 The Economist EPUB + 原来的 2016-09-10 期）。
+- 服务：5173 是常驻 prod；开发用 `dev.cmd` / `npm run dev:5174`，不要把 dev 起在 5173。
+- 门禁：`npm run gates` 全绿 —— **369 个测试文件 / 3150 passed / 5 skipped**，
+  tsc + server typecheck + 上帝文件 + hook 体量 + 架构 R1–R9 + vocab-sense + ESLint 全过。
+
+### 用户这轮的目标
+
+1. 导入 13 期 The Economist（EPUB）后，文章库从 66 篇涨到 1,033 篇，首屏明显变慢。
+2. 文章选择器要能一直按「某一期 / 某一本书」筛选，例如 `20160910`、`20260905`；
+   **不希望所有文章一起加载、一起被 React 绘制**。
+3. 长期目标：书到 1,000,000 本时，不能靠 gzip 硬扛；目录要分页、正文要懒加载。
+4. PDF 导入保留；MOBI 暂缓；EPUB 导入可用。
+
+### 这轮已经做完
+
+#### 1. EPUB 批量导入与清洗
+
+- 下载了 13 期 TE EPUB，放在外部目录 `I:\TE\TE-YYYY-MM-DD\TE-YYYY-MM-DD.epub`；
+  下载器 `I:\TE\_tools\te-sync.mjs` 已加 `epub`（项目外文件，不进 git）。
+- 项目内导入脚本：`tools/import-te-epub.mjs`。
+- EPUB 解析修了两件事：
+  - 合并 Calibre 的 `_split_000` / `_split_001`；
+  - 用 `te_article_title`，去掉栏目标题、日期、下载页脚。
+- 文章 id 是确定性的：`saved:te:YYYY-MM-DD:NNN`。重复导入会更新同一 id，并清掉该期旧 id。
+- 现在共 14 本书：2016-09-10 原 66 篇 + 2026-09-05 到 2026-11-28 的 13 期。
+
+#### 2. 首屏不再拉整库正文（核心提交 `1eb68ca`）
+
+- 新增 `GET /api/store/articles/meta`：
+  - 只查 `id / title / book / source_key / created_at / updated_at`；
+  - 不读文章 payload 正文；
+  - 走 gzip。
+- 启动流程 `useArticleBootstrap` 现在是：
+  1. 拉目录元数据；
+  2. 只拉 `reader:last` 那一篇的完整正文（`GET /articles/:id`）；
+  3. 其余文章先用「元数据占位」渲染目录。
+- 占位对象 `SavedArticle` 的 `text / paragraphs / sentences` 都是空的；
+  真正打开哪篇，才通过 `loadSavedById(id)` 拉哪篇。
+- `useArticleOpen.ts` 已改成 async：
+  - 恢复上次文章：如果有全文直接用，否则 `loadSavedById`；
+  - 选择器点已保存文章：有全文直接用，否则按 id 拉；
+  - 从内置原文打开：保存过但只有元数据时，按 id 拉全文。
+- 全量正文只在需要时通过 `ensureSavedFull()` 懒加载：
+  - 学习日志；
+  - 打印 / 全库浏览；
+  - 导出备份 / 导出文章包。
+- `createExportFiles` 的 `exportAll` / `doExportArticlePackage` 已改成 async，
+  导出前先 `ensureSavedFull()`，避免把占位对象当成空文章导出。
+- 启动时的对账 `reconcile()` 不再自动跑；只有 `ensureSavedFull()` 真正拉全量时才顺手跑。
+
+#### 3. 按书筛选
+
+- 顶栏已有持久下拉：`reader:savedBook`，值可以是 `全部` 或书名。
+- 当前实现仍然是从「全量元数据」里分组，再只显示选中的书；
+  **它减少的是绘制 / 显示范围，还没有减少 `/articles/meta` 的请求体积。**
+
+### 实测结果
+
+在 1,033 篇、prod 5173 下：
+
+- `GET /api/store/articles`：**24.9MB 明文 / 4.15MB gzip**（现在启动不再请求它）。
+- `GET /api/store/articles/meta`：**约 222KB 明文 / 40KB gzip**。
+- 首屏正文：**约 1433ms → 492–633ms**。
+- 启动网络只剩：
+  - `/api/store/health`
+  - `/api/store/learning`
+  - `/api/store/articles/meta`
+  - `/api/store/vocab`
+  - 当前这一篇 `/api/store/articles/:id`（约 24KB）
+- 不再出现启动时拉 `/api/store/articles` 的请求。
+
+### 关键文件
+
+- `src/reader/hooks/useArticleBootstrap.ts`
+  - 元数据占位、`ensureSavedFull()`、`loadSavedById()`。
+- `src/reader/hooks/useArticleOpen.ts`
+  - 恢复 / 选择文章时按 id 拉正文。
+- `src/reader/hooks/useReaderDoc.ts` / `useArticleWorkspace.ts`
+  - 已把 `loadSavedById` 传进文章打开链。
+- `src/reader/ReaderApp.tsx`
+  - 面板打开时触发 `ensureSavedFull()`；导出也接了这个函数。
+- `src/core/ports.ts`
+  - `ArticleMeta`、可选 `ArticleRepoPort.listMeta?()`。
+- `src/adapters/articleRepo.ts`
+  - `HybridArticleRepo.listMeta()`；服务端不可用时回退本地 IndexedDB。
+- `server/sqliteStore.ts`
+  - `listArticleMeta()`。
+- `server/storeApi.ts`
+  - `GET /articles/meta`，gzip。
+- `src/reader/hooks/exportFiles.ts` / `exportTypes.ts`
+  - 导出前懒加载全量正文。
+- `src/reader/hooks/useArticleBootstrap.test.tsx`
+  - 已覆盖「元数据占位 + 单篇正文 + ensureSavedFull」。
+
+### 已知限制 / 下一轮必须接着做
+
+1. **`/articles/meta` 仍然一次返回全量 1,033 条。**
+   当前 40KB gzip 没问题，但到 10 万 / 100 万会再次爆掉。下一步应做：
+   - `GET /books`：书目录 + 每本文章数（SQL `GROUP BY book`）；
+   - `GET /articles/meta?book=&cursor=&limit=`：按书 + 游标分页；
+   - 文章选择器只加载当前选中的书；「全部」要么分页，要么默认落到当前书；
+   - 文章选择器虚拟滚动 / 服务端标题搜索；
+   - 更后面再上 SQLite FTS5 做正文搜索。
+2. **学习日志 / 打印 / 全库浏览 / 导出仍然会 `ensureSavedFull()` 拉全量正文。**
+   这是有意的过渡，不是最终形态；到大数据量要改成服务端聚合或按范围分页。
+3. **跨文章语言点自动补全依赖全量正文。**
+   首屏只加载当前篇正文时，`useLibraryAutoFill` 只能看到当前文章的语言点；
+   打开日志/导出拉全量后才会把历史文章补全。当前可接受，后续最好在服务端做。
+4. **启动对账延后。**
+   离线新建 / 待上传的文章，要等 `ensureSavedFull()` 被面板或导出触发时才 `reconcile()`。
+   如果用户一直只阅读、不打开这些面板，离线改动可能迟迟不同步。
+5. **保存 / 导入后仍会 `repo.list()` 拉全量。**
+   `useArticleSave` / `useArticleImport` 里还有整库刷新；下一轮可以改成只更新当前文章的元数据与正文缓存。
+6. **元数据占位没有 `origin`。**
+   文章选择器里的来源小标签要等 `loadSavedById` 拉到全文后才出现；不影响打开文章。
+
+### 环境 / 命令备忘
+
+- Windows + Git Bash；PowerShell 5.1 不要用 `&&` / 三元 / heredoc。
+- 跑命令：
+  ```bash
+  & "D:\Program Files\Git\bin\bash.exe" -lc "cd /i/Examples/Stutterer && npm run gates"
+  ```
+- 服务：
+  ```bash
+  node server/stop.ts
+  node server/silent-start.ts
+  ```
+- 健康检查：
+  ```bash
+  curl http://127.0.0.1:5173/api/store/health
+  curl http://127.0.0.1:5173/api/store/articles/meta
+  ```
+- 性能探针在外部：`I:/.cache/temp/opencode/perf-probe.mjs`；不是项目文件，不要提交。
+- 全量测试固定 `--pool=forks --maxWorkers=4 --minWorkers=1`。
+- 机器只有 16GB 物理内存；不要开满并发。
+
+### 回滚点
+
+- 元数据/正文分层之前：`f506c3b`（首屏只取上次文章单篇）。
+- 再之前：`80ebe47`（按书筛选）、`b1f1571` / `3446f3d`（EPUB 导入修正）。
+- 数据备份在 `data/backups/`；`data/`、`public/articles.json` 不进 git，换机器要单独带。
+- 外部 TE 原件：`I:\TE\`；导入脚本：`tools/import-te-epub.mjs`。
+
+### 给下一个 agent 的建议顺序
+
+1. 先跑 `npm run gates` 确认起点是绿的。
+2. 做 `/books` + `/articles/meta?book=&cursor=&limit=`，先服务端 + adapter + 契约测试。
+3. 再把 `useArticleBootstrap` 改成「书目录 + 当前书元数据」；保留当前文章单篇 `get`。
+4. 文章选择器按当前书渲染；需要「全部」时用分页/搜索，不要一次灌全量。
+5. 最后处理日志/导出/自动补全的全量正文依赖。
+6. 每完成一个主题单独 commit，提交前跑门禁。
+
+---
 
 ## 2026-12-01
 
