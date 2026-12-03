@@ -208,6 +208,11 @@ export default function ReaderToolbar({
     doc: (
       <>
         <strong>D老师帮你办</strong>
+        {import.meta.env.DEV && (
+          <span className="dev-badge" title="开发版：改代码会热更新，不是构建产物">
+            (dev)
+          </span>
+        )}
         {book && editions.length > 1 && (
           <select
             className="tb-edition"

@@ -262,6 +262,18 @@
    挤扁之后同一行的按钮就会互相推挤——不定宽正是「按钮乱跑」的来源）。
    宽度不够时只在自己这一行换行，不会跨到别行去。 */
 .tb-row > * { flex: 0 0 auto; }
+/* 开发版标记：只由 import.meta.env.DEV 渲染，prod 构建里不会出现。 */
+.reader-toolbar .dev-badge {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 4px;
+  padding: 1px 5px;
+  white-space: nowrap;
+  user-select: none;
+}
 /* 合并行（3 行 / 2 行档）里的组间分隔：一条细竖线，说明这两组本来各占一行。
    用 --line 而不是 --line-soft：后者在背景上几乎看不见。 */
 .reader-toolbar .tb-sep {

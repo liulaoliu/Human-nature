@@ -124,6 +124,12 @@ function props(over: Partial<ReaderToolbarProps> = {}): ReaderToolbarProps {
 }
 
 describe('ReaderToolbar：没有文章', () => {
+  it('开发版标题旁有 (dev) 标记', () => {
+    renderInRouter(<ReaderToolbar {...props()} />)
+    expect(screen.getByText('D老师帮你办')).toBeTruthy()
+    expect(screen.getByText('(dev)')).toBeTruthy()
+  })
+
   it('只保留保存（禁用）/新建/目标/统计/显示设置', () => {
     renderInRouter(<ReaderToolbar {...props()} />)
     expect((screen.getByRole('button', { name: '保存这篇' }) as HTMLButtonElement).disabled).toBe(true)
