@@ -96,7 +96,21 @@ export function htmlToText(html: string): { title: string; text: string } {
 /** 只取正文块（TE 的 EPUB 把文章拆成 _split_000/_split_001，标题在 h1，别重复塞进正文）。 */
 function articleBlocks(doc: Document): string[] {
   return [...doc.querySelectorAll('p,h2,h3,li,blockquote')]
-    .filter((el) => !el.classList.contains('te_article_rubric') && !el.classList.contains('te_article_datepublished'))
+    .filter((el) => {
+      const cls = el.classList
+      if (
+        cls.contains('te_article_rubric') ||
+        cls.contains('te_article_datepublished') ||
+        cls.contains('te_article_datePublished') ||
+        cls.contains('te_section_title') ||
+        cls.contains('link_navbar')
+      ) {
+        return false
+      }
+      // 栏目名有时包在 <p><span class="te_section_title">…</span></p> 里。
+      if (el.querySelector('.te_section_title')) return false
+      return true
+    })
     .map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim())
     .filter(Boolean)
 }

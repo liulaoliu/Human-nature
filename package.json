@@ -9,6 +9,7 @@
     "dev:5174": "vite --port 5174",
     "dev:all": "node tools/dev-all.mjs",
     "build:watch": "vite build --watch",
+    "import:te": "vite-node tools/import-te-epub.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",

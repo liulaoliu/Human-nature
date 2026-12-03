@@ -60,7 +60,7 @@ describe('extractEpub：TE/Calibre 的 split 文件', () => {
     )
     zip.file(
       'text/part0002_split_001.html',
-      '<html><body><h1 class="te_article_title">Politics</h1><h3 class="te_article_rubric">The world this week</h3><p>Body one.</p><p>Body two.</p></body></html>',
+      '<html><body><p><span class="te_section_title">The world this week</span></p><h1 class="te_article_title">Politics</h1><h3 class="te_article_rubric">The world this week</h3><h3 class="te_article_datePublished">Sep 3rd 2026</h3><p>Body one.</p><p>Body two.</p><p class="link_navbar">downloaded by zlibrary</p></body></html>',
     )
     zip.file(
       'text/part0003_split_000.html',
