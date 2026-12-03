@@ -343,8 +343,8 @@ textarea.manual { height: 70vh; min-height: 420px; resize: vertical; }
 .vtable .cell-word { font-weight: 700; font-size: 14px; }
 .vtable .cell-phon { display: block; color: var(--dim); font-size: 11.5px; font-weight: 400; margin-top: 1px; }
 .vtable .cell-pos { color: var(--dim); font-style: italic; font-size: 12px; }
-.vtable .cell-meaning { color: #d3d8e2; }
-.vtable .cell-usage { color: #a9b1bf; }
+.vtable .cell-meaning { color: var(--fg); }
+.vtable .cell-usage { color: var(--dim); }
 .vtable .cell-act { text-align: right; }
 .vtable .cell-act button { padding: 0 6px; font-size: 12px; }
 
