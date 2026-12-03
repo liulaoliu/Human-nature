@@ -1,6 +1,13 @@
 import type { ImitationTask, WritingFeedback, WritingRecord } from '../../core/writing'
+import {
+  nextWritingLoopAction,
+  revisionTargetsOf,
+  WRITING_LOOP_POLICY,
+} from '../../core/writingRevision'
 import { writingHistoryCounts, type WritingHistoryFilter, type WritingHistoryScope } from '../../core/writingHistory'
 import type { WriteRouteState } from '../route'
+import RevisionChecklist from './RevisionChecklist'
+import GoldenFeedback from './golden/GoldenFeedback'
 import WritingHistoryList from './WritingHistoryList'
 
 /** 仿写面板的 URL 接线：`route.ts` 解析出来的子视图 + 写回地址。 */
@@ -27,6 +34,8 @@ export interface WritingPanelProps {
   onClose: () => void
   onGenerateTask: () => void
   onFeedback: () => void
+  /** 按批改意见重写一版（锁定本轮目标，稿次 +1）。 */
+  onRewrite: () => void
   onModelChange: (value: string) => void
   onTextChange: (value: string) => void
   /** 只清当前筛选范围（来源 + 篇/全库），金句课记录不在这里清。 */
@@ -60,6 +69,7 @@ export default function WritingPanel({
   onClose,
   onGenerateTask,
   onFeedback,
+  onRewrite,
   onModelChange,
   onTextChange,
   onClearHistory,
@@ -73,6 +83,24 @@ export default function WritingPanel({
   const historyOpen = writeRoute?.view === 'history'
   const scope: WritingHistoryScope = writeRoute?.scope ?? 'article'
   const routed = !!onNavigateWrite
+
+  const round = task?.round ?? 1
+  const checks = feedback?.verification?.checks ?? []
+  const inspecting = checks.length > 0
+  const targets = feedback ? revisionTargetsOf(feedback, WRITING_LOOP_POLICY.maxIssues) : []
+  const decision = feedback
+    ? nextWritingLoopAction({
+        round,
+        targets,
+        verification: feedback.verification,
+        policy: WRITING_LOOP_POLICY,
+      })
+    : null
+  const passed = !!decision && decision.action === 'next' && targets.length > 0
+  const pendingTargets = !feedback && round > 1 ? task?.revisionTargets ?? [] : []
+  // 目标还没清完时先不给完整改写道，免得直接照抄、跳过自己改。
+  const shownFeedback =
+    feedback && inspecting && !passed ? { ...feedback, polished: undefined } : feedback
 
   const openHistory = () => {
     if (routed) onNavigateWrite?.({ view: 'history', scope })
@@ -122,7 +150,7 @@ export default function WritingPanel({
     <div className="study writing">
       <div className="bar study-bar">
         <button onClick={onClose}>结束（Esc）</button>
-        <span className="muted">仿写训练</span>
+        <span className="muted">仿写训练{round > 1 ? ` · 第 ${round} 稿` : ''}</span>
         <button onClick={onGenerateTask}>① 生成任务</button>
         <button className="primary" onClick={onFeedback} disabled={!task || !text.trim()}>
           ② 批改
@@ -153,6 +181,23 @@ export default function WritingPanel({
             )}
           </div>
         )}
+        {pendingTargets.length > 0 && (
+          <div className="production-revision">
+            <div className="muted">
+              这一稿只改这 {pendingTargets.length} 处（第 {round} 稿），改完再点「② 批改」验收
+            </div>
+            <ul className="production-revision-list">
+              {pendingTargets.map((target) => (
+                <li key={target.id}>
+                  <span className="bad">{target.original}</span>
+                  <span aria-hidden="true">→</span>
+                  <span className="ok">{target.suggestion}</span>
+                  {target.reason ? <span className="muted">（{target.reason}）</span> : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <div className="muted">我的仿写</div>
         <textarea
           className="study-input write-text"
@@ -163,34 +208,40 @@ export default function WritingPanel({
         />
       </div>
 
-      {feedback && (
-        <div className="write-feedback">
-          <div className="muted">
-            得分：{feedback.total}/{feedback.max}
-          </div>
-          {feedback.scores.map((s) => (
-            <div key={s.dimension}>
-              {s.dimension}：{s.score}/{s.max}
-              {s.comment ? ` — ${s.comment}` : ''}
-            </div>
-          ))}
-          {feedback.issues.length > 0 && (
-            <ul className="write-issues">
-              {feedback.issues.map((is, i) => (
-                <li key={i}>
-                  <span className="bad">{is.original}</span> → <span className="ok">{is.suggestion}</span>
-                  {is.reason ? `（${is.reason}）` : ''}
-                </li>
-              ))}
-            </ul>
+      {feedback && shownFeedback && (
+        <div>
+          {/* 验收没清完时先把新问题藏起来，别让用户同时追两批问题。 */}
+          <GoldenFeedback
+            feedback={shownFeedback}
+            issues={inspecting && !passed ? [] : feedback.issues}
+          />
+          {inspecting && <RevisionChecklist checks={checks} />}
+          {inspecting && !passed && feedback.issues.length > 0 && (
+            <div className="muted">另有 {feedback.issues.length} 条新问题，留到以后练习。</div>
           )}
-          {feedback.polished && (
-            <div className="write-polished">
-              <b>改写示范：</b>
-              {feedback.polished}
+          {decision && decision.action !== 'next' && <div className="muted">{decision.reason}</div>}
+          {decision && (
+            <div className="bar">
+              {decision.action === 'rewrite' && (
+                <button className="primary" onClick={onRewrite}>
+                  {round === 1 ? '按批改意见重写一版' : `再改一稿（第 ${round + 1} 稿）`}
+                </button>
+              )}
+              {decision.action === 'verify' && (
+                <button className="primary" onClick={onFeedback}>
+                  重新批改这一稿
+                </button>
+              )}
+              {decision.action === 'close' && (
+                <button className="primary" onClick={onClose}>
+                  结束这次练习
+                </button>
+              )}
+              {decision.action === 'next' && targets.length > 0 && (
+                <span className="ok">目标问题已全部修好，过关。</span>
+              )}
             </div>
           )}
-          {feedback.summary && <div className="muted">{feedback.summary}</div>}
         </div>
       )}
     </div>

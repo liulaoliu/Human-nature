@@ -899,5 +899,7 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     `next`；还有 remaining 且未到 3 稿 → `rewrite`；到上限 → `close`；有 unknown → `verify`。
     首稿没有目标问题（issues 为空）可以直接下一题，不再强制空改一稿。
     验收结果挂在 `feedback.verification` 里随 `writing_records` 存，不开新表；旧记录没有该字段
-    仍按原批改展示。改这块时至少跑 `src/core/writingRevision.test.ts`、
-    `useProductionAttempt.test.tsx` 和 `ProductionPanel.test.tsx`。
+    仍按原批改展示。普通仿写也接同一闭环：首稿目标写进 `task_json.revisionTargets`，重写按钮
+    只在有目标且未全 fixed 时出现；第二稿没验收结果给「重新批改这一稿」，不冒充过关。
+    改这块时至少跑 `src/core/writingRevision.test.ts`、`useWriting.test.tsx`、
+    `WritingPanel.test.tsx`、`useProductionAttempt.test.tsx` 和 `ProductionPanel.test.tsx`。

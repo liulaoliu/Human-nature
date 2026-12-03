@@ -85,7 +85,7 @@ types ← core ← adapters ← reader
 | D老师小课堂：会话位置 | `src/reader/hooks/goldenSession.ts` | `GoldenView` 枚举 + localStorage 解析；加视图时改这一处 |
 | D老师小课堂：AI 提示词 / 解析 / 与本地合并 | `src/core/goldenAi.ts` | AI 只挑句/加注释，不写原句；目标必须逐字出现；AI 与本地目标取并集，本地语言点不被 AI 覆盖 |
 | 仿写批改契约 v2 / 错因标签 | `src/core/writing.ts` + `src/core/writingErrorRules.ts` | 批改只认 `version: 2`；每条 issue 的 `rule` 来自闭集、`key` 是具体卡身份；旧记录用 `tools/backfill-writing-v2.mjs` 一次性回填；视图不许另写一套分类 |
-| 写作闭环验收（目标 3 条 / fixed-remaining / 轮次） | `src/core/writingRevision.ts` | 第二稿起从上一稿 issues 选最多 3 条目标（must-fix 优先、再按影响排序）；提示词只要求 `checks`，`fixed` 必须逐字引用新稿；`remaining/unknown` 不许过关；最多 3 稿，没清完只能结束本文，不伪造过关。验收结果挂在当稿 `WritingFeedback.verification`，不新开表 / 路由 |
+| 写作闭环验收（目标 3 条 / fixed-remaining / 轮次） | `src/core/writingRevision.ts` | 第二稿起从上一稿 issues 选最多 3 条目标（must-fix 优先、再按影响排序）；普通仿写与奶牛工棚共用；提示词只要求 `checks`，`fixed` 必须逐字引用新稿；`remaining/unknown` 不许过关；最多 3 稿，没清完只能结束本文，不伪造过关。验收结果挂在当稿 `WritingFeedback.verification`，不新开表 / 路由 |
 | 错因趋势 / 推荐聚合 | `src/core/writingErrors.ts` | 本篇 / 全库、规则 / 类型 / 句子 / 推荐都从 v2 记录现算；同一记录同 key 去重；分数统一百分制 |
 | 错因复习（Leitner） | `src/core/writingErrorProgress.ts` + `writingErrorReview.ts` | v11 `writing_error_progress` 为持久状态；答错 1 天、连对 3/7/14/30/60 天，连对 6 次移出队列；暂停/恢复也在这里 |
 | 错因复习界面 / 状态写入 | `GoldenErrorReview.tsx` + `useGoldenFeature.ts` | 状态表由 `setWritingErrorProgress` 唯一写入；`answerEvents` 只做审计；长答案先看答案再自评，不逼整段输入 |

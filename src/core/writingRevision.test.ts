@@ -4,6 +4,7 @@ import {
   buildRevisionCheckInstruction,
   missingRevisionChecks,
   nextWritingLoopAction,
+  normalizeRevisionTargets,
   parseRevisionChecks,
   pickRevisionTargets,
   revisionGate,
@@ -112,6 +113,28 @@ describe('revisionTargetsOf：验收后沿用同一组目标', () => {
       rule: 'countability',
       key: 'countability',
     })
+  })
+})
+
+describe('normalizeRevisionTargets：草稿 / 历史恢复只认合法目标', () => {
+  it('保留合法条目；坏 id / 坏 rule / 缺改法 / 坏 severity 丢掉', () => {
+    const targets = normalizeRevisionTargets([
+      target(),
+      target({ id: 'bad' }),
+      target({ id: 't2', rule: 'not-a-rule' as never }),
+      target({ id: 't3', suggestion: '' }),
+      target({ id: 't4', severity: 'oops' as never }),
+      target({ id: 't1' }),
+      { id: 't5', key: 'countability', rule: 'countability', original: 'a', suggestion: 'b', severity: 'improvement' },
+    ])
+    expect(targets).toHaveLength(2)
+    expect(targets.map((t) => t.id)).toEqual(['t1', 't5'])
+  })
+
+  it('非数组 / 上限 0 返回空', () => {
+    expect(normalizeRevisionTargets(null)).toEqual([])
+    expect(normalizeRevisionTargets({ id: 't1' })).toEqual([])
+    expect(normalizeRevisionTargets([target()], 0)).toEqual([])
   })
 })
 

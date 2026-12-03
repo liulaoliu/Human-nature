@@ -70,6 +70,92 @@ describe('createApplyTaskResult：普通 factory', () => {
     }
   })
 
+  it('普通仿写首稿批改：选出本轮目标并写回 task，重写不用再猜', () => {
+    const params = {
+      ...makeParams(),
+      writingModel: 'Run fast.',
+      writingText: 'I runned fast.',
+      writingTask: { task: '仿写', model: 'Run fast.', mustUse: [], rubric: [] },
+    }
+    const raw = JSON.stringify({
+      version: 2,
+      scores: [{ dimension: '语法', score: 8, max: 10 }],
+      total: 8,
+      max: 10,
+      issues: [
+        {
+          original: 'I runned',
+          suggestion: 'I ran',
+          reason: '时态',
+          rule: 'tense-choice',
+          key: 'tense-choice',
+          severity: 'must-fix',
+        },
+      ],
+    })
+    const out = createApplyTaskResult(params)('feedback', raw, [], [])
+    expect(out.ok).toBe(true)
+    expect(params.setWritingTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        revisionTargets: [expect.objectContaining({ id: 't1', rule: 'tense-choice' })],
+      }),
+    )
+  })
+
+  it('普通仿写第二稿批改：验收结果挂 feedback；缺 checks 不默认过关', () => {
+    const target = {
+      id: 't1',
+      key: 'tense-choice',
+      rule: 'tense-choice' as const,
+      original: 'I runned fast.',
+      suggestion: 'I ran fast.',
+      severity: 'must-fix' as const,
+    }
+    const base = {
+      ...makeParams(),
+      writingModel: 'Run fast.',
+      writingText: 'I ran fast.',
+      writingTask: {
+        task: '仿写',
+        model: 'Run fast.',
+        mustUse: [],
+        rubric: [],
+        round: 2,
+        revisionTargets: [target],
+      },
+    }
+    const raw = JSON.stringify({
+      version: 2,
+      scores: [{ dimension: '语法', score: 10, max: 10 }],
+      total: 10,
+      max: 10,
+      issues: [],
+      checks: [{ id: 't1', status: 'fixed', quote: 'I ran fast.' }],
+    })
+    const apply = createApplyTaskResult(base)
+    expect(apply('feedback', raw, [], []).ok).toBe(true)
+    expect(base.setWritingFeedback).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verification: { checks: [expect.objectContaining({ id: 't1', status: 'fixed' })] },
+      }),
+    )
+
+    const missing = { ...base, setWritingFeedback: vi.fn() }
+    const rawWithoutChecks = JSON.stringify({
+      version: 2,
+      scores: [{ dimension: '语法', score: 9, max: 10 }],
+      total: 9,
+      max: 10,
+      issues: [],
+    })
+    createApplyTaskResult(missing)('feedback', rawWithoutChecks, [], [])
+    expect(missing.setWritingFeedback).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verification: { checks: [expect.objectContaining({ id: 't1', status: 'unknown' })] },
+      }),
+    )
+  })
+
   it('切篇后拒绝应用：s001 只能写回复制提示词时的那篇', () => {
     const params = { ...makeParams(), articleKey: 'saved:B' }
     const apply = createApplyTaskResult(params)

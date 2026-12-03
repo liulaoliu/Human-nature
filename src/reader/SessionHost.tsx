@@ -313,6 +313,7 @@ export default function SessionHost({
           onClose={() => writing.setOpen(false)}
           onGenerateTask={() => void writing.copyImitationTask()}
           onFeedback={() => void writing.copyFeedback()}
+          onRewrite={writing.rewrite}
           onModelChange={writing.setModel}
           onTextChange={writing.setText}
           onClearHistory={writing.clearHistory}

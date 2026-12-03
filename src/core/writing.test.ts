@@ -44,6 +44,29 @@ describe('parseImitationTask', () => {
     expect(parseImitationTask(JSON.stringify({ task: 'x' }))).toBeNull()
     expect(parseImitationTask('not json')).toBeNull()
   })
+  it('恢复稿次与目标问题；坏目标过滤，稿次不超过上限', () => {
+    const t = parseImitationTask(
+      JSON.stringify({
+        task: '写 3 句',
+        model: 'M',
+        round: 99,
+        revisionTargets: [
+          {
+            id: 't1',
+            key: 'tense-choice',
+            rule: 'tense-choice',
+            original: 'I runned',
+            suggestion: 'I ran',
+            severity: 'must-fix',
+          },
+          { id: 't2', key: 'bad', rule: 'bad', original: 'x', suggestion: 'y', severity: 'must-fix' },
+        ],
+      }),
+    )
+    expect(t?.round).toBe(3)
+    expect(t?.revisionTargets).toHaveLength(1)
+    expect(t?.revisionTargets?.[0]).toMatchObject({ id: 't1', rule: 'tense-choice' })
+  })
 })
 
 describe('buildWritingFeedbackPrompt', () => {

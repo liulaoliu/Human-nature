@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { buildImitationTaskPrompt, buildWritingFeedbackPrompt, parseImitationTask, type ImitationTask, type WritingFeedback, type WritingRecord } from '../../core/writing'
+import { pickRevisionTargets, revisionGate, WRITING_LOOP_POLICY } from '../../core/writingRevision'
 import { removeWritingHistory, type WritingHistoryFilter } from '../../core/writingHistory'
 import { getSentenceLanguages } from '../../core/language'
 import { LEARNING_KEYS } from '../../core/learning'
@@ -118,12 +119,16 @@ export function useWriting({
     setLastTask('feedback')
     askedWordsRef.current = []
     askedIdsRef.current = []
+    const round = task.round ?? 1
+    const targets = round > 1 ? task.revisionTargets ?? [] : []
     try {
       await navigator.clipboard.writeText(
         buildWritingFeedbackPrompt(task, text, {
-          ...(task.round && task.round > 1 && feedback?.issues.length
-            ? { previousIssues: feedback.issues }
-            : {}),
+          ...(targets.length
+            ? { previousTargets: targets }
+            : round > 1 && feedback?.issues.length
+              ? { previousIssues: feedback.issues }
+              : {}),
         }),
       )
       flash('已复制批改提示词；把 AI 的 JSON 粘回「应用结果」')
@@ -131,6 +136,20 @@ export function useWriting({
       flash('复制失败：浏览器需要 localhost 或 https')
     }
   }, [task, text, feedback, flash, setLastTask, askedWordsRef, askedIdsRef])
+
+  /** 按批改意见重写：锁定同一组目标，只把稿次 +1；正文留在输入框里继续改。 */
+  const rewrite = useCallback(() => {
+    if (!task || !feedback) return
+    const round = task.round ?? 1
+    if (round >= WRITING_LOOP_POLICY.maxRounds) return
+    if (feedback.verification && revisionGate(feedback.verification.checks).allFixed) return
+    const targets = task.revisionTargets?.length
+      ? task.revisionTargets
+      : pickRevisionTargets(feedback.issues)
+    if (!targets.length) return
+    setFeedback(null)
+    setTask({ ...task, round: round + 1, revisionTargets: targets })
+  }, [task, feedback])
 
   /** 载入一条历史记录回看。 */
   const loadRecord = useCallback((rec: WritingRecord) => {
@@ -177,6 +196,7 @@ export function useWriting({
     start,
     copyImitationTask,
     copyFeedback,
+    rewrite,
     loadRecord,
     clearHistory,
   }

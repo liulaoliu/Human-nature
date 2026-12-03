@@ -32,6 +32,16 @@ const feedback: WritingFeedback = {
   summary: '继续加油',
 }
 
+const target = {
+  id: 't1',
+  key: 'tense-choice',
+  rule: 'tense-choice' as const,
+  original: 'I runned',
+  suggestion: 'I ran',
+  reason: '时态',
+  severity: 'must-fix' as const,
+}
+
 const history: WritingRecord[] = [
   {
     at: '2026-10-20T00:00:00.000Z',
@@ -56,6 +66,7 @@ function props(over: Partial<WritingPanelProps> = {}): WritingPanelProps {
     onClose: noop,
     onGenerateTask: noop,
     onFeedback: noop,
+    onRewrite: noop,
     onModelChange: noop,
     onTextChange: noop,
     onClearHistory: noop,
@@ -101,6 +112,59 @@ describe('WritingPanel：任务与批改', () => {
     expect(screen.getByText('I ran', { selector: '.ok' })).toBeTruthy()
     expect(screen.getByText(/改写示范/)).toBeTruthy()
     expect(screen.getByText('继续加油')).toBeTruthy()
+  })
+})
+
+describe('WritingPanel：第二稿验收', () => {
+  it('首稿有目标 → 显示重写按钮；点击走 onRewrite', () => {
+    const onRewrite = vi.fn()
+    render(<WritingPanel {...props({ task, text: 'I runned fast.', feedback, onRewrite })} />)
+    fireEvent.click(screen.getByRole('button', { name: '按批改意见重写一版' }))
+    expect(onRewrite).toHaveBeenCalled()
+  })
+
+  it('第二稿还有未修：列验收状态、藏改写示范、给再改一稿按钮', () => {
+    const onRewrite = vi.fn()
+    const task2 = { ...task, round: 2, revisionTargets: [target] }
+    const feedback2: WritingFeedback = {
+      ...feedback,
+      issues: [],
+      verification: { checks: [{ ...target, status: 'remaining', quote: 'I runned' }] },
+    }
+    render(<WritingPanel {...props({ task: task2, text: 'I runned fast.', feedback: feedback2, onRewrite })} />)
+    expect(screen.getByText('未修')).toBeTruthy()
+    expect(screen.getByText(/0 \/ 1 已修/)).toBeTruthy()
+    expect(screen.queryByText(/改写示范/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '再改一稿（第 3 稿）' }))
+    expect(onRewrite).toHaveBeenCalled()
+  })
+
+  it('目标全 fixed → 显示过关，不再给重写按钮', () => {
+    const task2 = { ...task, round: 2, revisionTargets: [target] }
+    const feedback2: WritingFeedback = {
+      ...feedback,
+      issues: [],
+      verification: { checks: [{ ...target, status: 'fixed', quote: 'I ran fast.' }] },
+    }
+    render(<WritingPanel {...props({ task: task2, text: 'I ran fast.', feedback: feedback2 })} />)
+    expect(screen.getByText('目标问题已全部修好，过关。')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /重写|再改一稿/ })).toBeNull()
+  })
+
+  it('第二稿没返回验收 → 提示重新批改，不假装过关', () => {
+    const onFeedback = vi.fn()
+    const task2 = { ...task, round: 2, revisionTargets: [target] }
+    render(<WritingPanel {...props({ task: task2, text: 'I ran fast.', feedback, onFeedback })} />)
+    expect(screen.getByText(/还没有验收结果/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '重新批改这一稿' }))
+    expect(onFeedback).toHaveBeenCalled()
+  })
+
+  it('重写中只展示本轮目标和第几稿', () => {
+    const task2 = { ...task, round: 2, revisionTargets: [target] }
+    render(<WritingPanel {...props({ task: task2, text: 'I ran fast.', feedback: null })} />)
+    expect(screen.getByText(/这一稿只改这 1 处/)).toBeTruthy()
+    expect(screen.getAllByText(/第 2 稿/).length).toBeGreaterThan(0)
   })
 })
 

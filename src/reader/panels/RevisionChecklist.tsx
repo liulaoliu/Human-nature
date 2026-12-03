@@ -1,5 +1,5 @@
-import type { RevisionCheck } from '../../../core/writing'
-import { revisionGate } from '../../../core/writingRevision'
+import type { RevisionCheck } from '../../core/writing'
+import { revisionGate } from '../../core/writingRevision'
 
 const STATUS_LABEL: Record<RevisionCheck['status'], string> = {
   fixed: '已修',

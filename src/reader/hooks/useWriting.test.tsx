@@ -134,6 +134,88 @@ describe('useWriting：开始与复制提示词', () => {
     expect(p.setLastTask).toHaveBeenCalledWith('feedback')
   })
 
+  it('首稿有目标：重写锁同一组目标，第二稿提示词要求 checks', async () => {
+    const { result } = renderHook(() => useWriting(params()))
+    const task = { task: '仿写', model: 'Run fast.', rubric: [], mustUse: [] }
+    const feedback = {
+      version: 2 as const,
+      scores: [],
+      total: 0,
+      max: 0,
+      issues: [
+        {
+          original: 'I runned',
+          suggestion: 'I ran',
+          reason: '时态',
+          type: 'grammar' as const,
+          rule: 'tense-choice' as const,
+          key: 'tense-choice',
+          severity: 'must-fix' as const,
+        },
+      ],
+    }
+    act(() => {
+      result.current.setTask(task)
+      result.current.setFeedback(feedback)
+      result.current.setText('I ran fast.')
+    })
+    act(() => result.current.rewrite())
+    expect(result.current.task?.round).toBe(2)
+    expect(result.current.task?.revisionTargets?.[0]).toMatchObject({ id: 't1', rule: 'tense-choice' })
+    expect(result.current.feedback).toBeNull()
+
+    await act(async () => result.current.copyFeedback())
+    const prompt = (navigator.clipboard.writeText as ReturnType<typeof vi.fn>).mock.calls[0][0] as string
+    expect(prompt).toContain('只验收这几条')
+    expect(prompt).toContain('"checks"')
+  })
+
+  it('目标已全部 fixed / 已到稿次上限时不再重写', () => {
+    const { result } = renderHook(() => useWriting(params()))
+    const target = {
+      id: 't1',
+      key: 'tense-choice',
+      rule: 'tense-choice' as const,
+      original: 'I runned',
+      suggestion: 'I ran',
+      severity: 'must-fix' as const,
+    }
+    act(() => {
+      result.current.setTask({ task: '仿写', model: 'Run fast.', rubric: [], mustUse: [], round: 2 })
+      result.current.setFeedback({
+        version: 2,
+        scores: [],
+        total: 0,
+        max: 0,
+        issues: [],
+        verification: { checks: [{ ...target, status: 'fixed' }] },
+      })
+    })
+    act(() => result.current.rewrite())
+    expect(result.current.task?.round).toBe(2)
+
+    act(() => {
+      result.current.setTask({
+        task: '仿写',
+        model: 'Run fast.',
+        rubric: [],
+        mustUse: [],
+        round: 3,
+        revisionTargets: [target],
+      })
+      result.current.setFeedback({
+        version: 2,
+        scores: [],
+        total: 0,
+        max: 0,
+        issues: [],
+        verification: { checks: [{ ...target, status: 'remaining' }] },
+      })
+    })
+    act(() => result.current.rewrite())
+    expect(result.current.task?.round).toBe(3)
+  })
+
   it('loadRecord 回填历史记录', () => {
     const { result } = renderHook(() => useWriting(params()))
     act(() =>

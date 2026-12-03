@@ -7,7 +7,7 @@ import {
 } from '../../core/writingRevision'
 import GoldenFeedback from './golden/GoldenFeedback'
 import ProductionFollowUp from './ProductionFollowUp'
-import RevisionChecklist from './production/RevisionChecklist'
+import RevisionChecklist from './RevisionChecklist'
 
 export interface ProductionReviewProps {
   model: ReturnType<typeof useProductionSession>

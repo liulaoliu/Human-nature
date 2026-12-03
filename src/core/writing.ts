@@ -17,7 +17,7 @@
  */
 
 import { dayKeyLocal } from './activity'
-import { buildRevisionCheckInstruction } from './writingRevision'
+import { buildRevisionCheckInstruction, normalizeRevisionTargets, WRITING_LOOP_POLICY } from './writingRevision'
 import {
   classifyLegacyIssue,
   isWritingIssueKey,
@@ -47,6 +47,8 @@ export interface ImitationTask {
   focus?: string
   /** 第几稿：按批改意见改写后是 2；首稿不写 */
   round?: number
+  /** 第二稿起沿用的一组目标问题（不是 AI 出题字段；随草稿 / 历史存） */
+  revisionTargets?: RevisionTarget[]
 }
 
 export interface WritingScore {
@@ -224,12 +226,16 @@ export function parseImitationTask(raw: string): ImitationTask | null {
       rubric.push({ dimension, weight: asNumber(ro.weight), description: asString(ro.description) || undefined })
     }
   }
+  const round = Math.floor(asNumber(o.round))
+  const revisionTargets = normalizeRevisionTargets(o.revisionTargets)
   return {
     task,
     model,
     structure: asString(o.structure) || undefined,
     mustUse: asStringArray(o.mustUse),
     rubric,
+    ...(round > 1 ? { round: Math.min(round, WRITING_LOOP_POLICY.maxRounds) } : {}),
+    ...(revisionTargets.length ? { revisionTargets } : {}),
   }
 }
 

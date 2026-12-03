@@ -18,7 +18,13 @@ import type {
   WritingIssue,
   WritingSeverity,
 } from './writing'
-import { WRITING_RULE_LABEL, writingTypeOf, type WritingRule } from './writingErrorRules'
+import {
+  isWritingIssueKey,
+  isWritingRule,
+  WRITING_RULE_LABEL,
+  writingTypeOf,
+  type WritingRule,
+} from './writingErrorRules'
 
 export interface WritingLoopPolicy {
   /** 一次最多盯几条问题 */
@@ -153,6 +159,44 @@ export function revisionTargetsOf(
     }))
   }
   return feedback ? pickRevisionTargets(feedback.issues, maxIssues) : []
+}
+
+/**
+ * 从草稿 / 历史里恢复本轮目标（外部数据守卫）：
+ * 只认 t1..t3、闭集 rule/key、非空原句与改法；坏条目直接丢，不猜。
+ */
+export function normalizeRevisionTargets(
+  value: unknown,
+  maxIssues: number = WRITING_LOOP_POLICY.maxIssues,
+): RevisionTarget[] {
+  const limit = limitOf(maxIssues)
+  if (!limit || !Array.isArray(value)) return []
+  const out: RevisionTarget[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (out.length >= limit) break
+    if (!isObject(item)) continue
+    const id = asString(item.id)
+    if (!/^t[1-9]\d*$/.test(id) || seen.has(id)) continue
+    const original = asString(item.original)
+    const suggestion = asString(item.suggestion)
+    if (!original || !suggestion) continue
+    if (!isWritingRule(item.rule) || !isWritingIssueKey(item.key)) continue
+    const severity = asString(item.severity)
+    if (severity !== 'must-fix' && severity !== 'improvement') continue
+    const reason = asString(item.reason)
+    seen.add(id)
+    out.push({
+      id,
+      key: item.key,
+      rule: item.rule,
+      original,
+      suggestion,
+      ...(reason ? { reason } : {}),
+      severity,
+    })
+  }
+  return out
 }
 
 /** 验收卡要复用批改列表的展示样式，转回 WritingIssue。 */
