@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, createReadStream, rmSync, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -11,6 +11,11 @@ import { gzip } from 'node:zlib'
 import { promisify } from 'node:util'
 
 const gzipAsync = promisify(gzip)
+
+/** 大 JSON 的压缩缓存键：内容哈希，避免「同长度不同内容」误命中。 */
+function contentKey(prefix: string, body: string): string {
+  return `${prefix}:${createHash('sha1').update(body).digest('hex')}`
+}
 
 const MAX_BODY = 64 * 1024 * 1024
 
@@ -33,7 +38,7 @@ function fail(res: ServerResponse, code: number, message: string): void {
  * （16MB gzip ≈ 280ms，而回环传 16MB 几乎不要钱），所以压缩结果按版本号缓存，
  * 同一版只压一次；换个设备/局域网访问时省的是实打实的流量。
  */
-const gzCache = new Map<string, Buffer>() // key → Buffer（最多留 2 版，避免按 db 累积）
+const gzCache = new Map<string, Buffer>() // key → Buffer（最多留 4 版，避免按 db 累积）
 async function sendBigJson(
   req: IncomingMessage,
   res: ServerResponse,
@@ -53,7 +58,7 @@ async function sendBigJson(
       gz = await gzipAsync(buf, { level: 6 })
       if (cacheKey) {
         gzCache.set(cacheKey, gz)
-        if (gzCache.size > 2) gzCache.delete(gzCache.keys().next().value as string)
+        if (gzCache.size > 4) gzCache.delete(gzCache.keys().next().value as string)
       }
     }
     res.setHeader('Content-Encoding', 'gzip')
@@ -206,7 +211,8 @@ export async function handleStoreApi(
     }
 
     if (path === '/articles' && method === 'GET') {
-      sendJson(res, 200, { ok: true, articles: store.listArticles() })
+      const body = JSON.stringify({ ok: true, articles: store.listArticles() })
+      await sendBigJson(req, res, 200, body, contentKey('articles', body))
       return
     }
 
@@ -270,7 +276,8 @@ export async function handleStoreApi(
     }
 
     if (path === '/learning' && method === 'GET') {
-      sendJson(res, 200, { ok: true, value: store.loadLearning() })
+      const body = JSON.stringify({ ok: true, value: store.loadLearning() })
+      await sendBigJson(req, res, 200, body, contentKey('learning', body))
       return
     }
 

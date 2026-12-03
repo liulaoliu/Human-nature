@@ -124,6 +124,53 @@ describe('GET /vocab：响应形状与压缩', () => {
     closeAllStores()
   })
 
+  it('文章列表和学习记录也 gzip（Lighthouse 的 3.9MB / 1MB 不再明文发）', async () => {
+    const article = {
+      id: 'gzip-article',
+      title: 'Gzip article',
+      text: 'x'.repeat(4000),
+      paragraphs: [],
+      sentences: [],
+      updatedAt: '2026-12-03T00:00:00.000Z',
+    }
+    const putArticle = await fetch(`${baseUrl}/api/store/articles/${article.id}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(article),
+    })
+    expect(putArticle.status).toBe(200)
+
+    const articlesRes = await fetch(`${baseUrl}/api/store/articles`, {
+      headers: { 'accept-encoding': 'gzip' },
+    })
+    expect(articlesRes.headers.get('content-encoding')).toBe('gzip')
+    expect(articlesRes.headers.get('vary')).toContain('Accept-Encoding')
+    const articles = await json<{ ok: boolean; articles: { id: string }[] }>(articlesRes)
+    expect(articles.articles.some((a) => a.id === article.id)).toBe(true)
+
+    const learning = {
+      practice: Array.from({ length: 200 }, (_, i) => ({
+        at: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+        kind: 'quiz',
+        total: 1,
+        correct: 1,
+      })),
+    }
+    const putLearning = await fetch(`${baseUrl}/api/store/learning`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(learning),
+    })
+    expect(putLearning.status).toBe(200)
+
+    const learningRes = await fetch(`${baseUrl}/api/store/learning`, {
+      headers: { 'accept-encoding': 'gzip' },
+    })
+    expect(learningRes.headers.get('content-encoding')).toBe('gzip')
+    const loaded = await json<LearningResponse>(learningRes)
+    expect(loaded.ok).toBe(true)
+  })
+
   it('无 Origin 的 evil Host 读 GET 也拒绝（dev 插件直连路径）', async () => {
     const status = await new Promise<number | undefined>((resolve, reject) => {
       const req = request(
