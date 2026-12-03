@@ -50,8 +50,19 @@ export interface VocabSnapshot {
 }
 
 /** 已保存文章仓储。实现可以是 IndexedDB、HTTP/SQLite，或测试里的内存假实现。 */
+export interface ArticleMeta {
+  id: string
+  title: string
+  book?: string
+  sourceKey?: string | null
+  createdAt?: string
+  updatedAt: string
+}
+
 export interface ArticleRepoPort {
   list(): Promise<SavedArticle[]>
+  /** 轻量目录：不取正文，文章很多时首屏只拿这个。 */
+  listMeta?(): Promise<ArticleMeta[]>
   get(id: string): Promise<SavedArticle | null>
   save(article: SavedArticle): Promise<void>
   remove(id: string): Promise<void>

@@ -28,6 +28,7 @@ export interface UseArticleWorkspaceParams {
   doc: ReaderDoc | null
   setDoc: Dispatch<SetStateAction<ReaderDoc | null>>
   saved: SavedArticle[]
+  loadSavedById: (id: string) => Promise<SavedArticle | null>
   setSaved: (v: SavedArticle[]) => void
   savedLoaded: boolean
 }
@@ -57,6 +58,7 @@ export function useArticleWorkspace({
   doc,
   setDoc,
   saved,
+  loadSavedById,
   setSaved,
   savedLoaded,
 }: UseArticleWorkspaceParams) {
@@ -97,6 +99,7 @@ export function useArticleWorkspace({
     articleTitle,
     setArticleTitle,
     saved,
+    loadSavedById,
     setSaved,
     savedLoaded,
     savedId,

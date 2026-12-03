@@ -148,6 +148,15 @@ describe('GET /vocab：响应形状与压缩', () => {
     const articles = await json<{ ok: boolean; articles: { id: string }[] }>(articlesRes)
     expect(articles.articles.some((a) => a.id === article.id)).toBe(true)
 
+    const metaRes = await fetch(`${baseUrl}/api/store/articles/meta`, {
+      headers: { 'accept-encoding': 'gzip' },
+    })
+    expect(metaRes.status).toBe(200)
+    const meta = await json<{ ok: boolean; articles: { id: string; title: string; text?: string }[] }>(metaRes)
+    const row = meta.articles.find((a) => a.id === article.id)
+    expect(row?.title).toBe(article.title)
+    expect(row?.text).toBeUndefined()
+
     const learning = {
       practice: Array.from({ length: 200 }, (_, i) => ({
         at: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),

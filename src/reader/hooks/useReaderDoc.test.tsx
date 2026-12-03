@@ -33,6 +33,7 @@ function setup(over: Partial<UseReaderDocParams> = {}) {
   const repo = {
     save: vi.fn().mockResolvedValue(undefined),
     list: vi.fn().mockResolvedValue([]),
+    get: vi.fn().mockResolvedValue(null),
     remove: vi.fn().mockResolvedValue(undefined),
   } as unknown as ArticleRepoPort
   const params: UseReaderDocParams = {
@@ -49,6 +50,7 @@ function setup(over: Partial<UseReaderDocParams> = {}) {
     articleTitle: '',
     setArticleTitle: vi.fn(),
     saved: [],
+    loadSavedById: vi.fn().mockResolvedValue(null),
     setSaved: vi.fn(),
     savedLoaded: false,
     savedId: null,

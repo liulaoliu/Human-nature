@@ -49,6 +49,7 @@ function setup(over: Record<string, unknown> = {}) {
     doc: { paragraphs: [], sentences: [sentenceFixture('s1')] },
     setDoc,
     saved: [],
+    loadSavedById: vi.fn().mockResolvedValue(null),
     setSaved: vi.fn(),
     savedLoaded: true,
     ...over,

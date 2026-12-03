@@ -80,7 +80,8 @@ export default function ReaderApp() {
   const todayKey = dayKeyLocal(new Date())
 
   // 启动加载：已保存文章列表 + 内置文章目录（IO 收口在 useArticleBootstrap）
-  const { book, bookError, saved, setSaved, savedLoaded, articles } = useArticleBootstrap(flash)
+  const { book, bookError, saved, setSaved, savedLoaded, articles, ensureSavedFull, loadSavedById } =
+    useArticleBootstrap(flash)
 
   // 词库：读回 / 迁移清洗 / 唯一写入口 —— 全在 hooks/useVocabLibrary
   const { library, libraryRef, libraryLoaded, persist, persistNow } = useVocabLibrary({ flash })
@@ -98,6 +99,12 @@ export default function ReaderApp() {
   const { articleIndex, currentRef, currentSlug } = useReaderArticleIdentity(book, saved, articleKey, savedId)
   // 面板的开关走 URL（返回键能关面板）；调用方仍然写 setXxxOpen(true/false)
   const { route, panels } = useReaderPanelRouting(currentSlug)
+  // 只有真正需要全库正文的面板才拉全量；首屏和普通阅读只拿元数据 + 当前篇。
+  useEffect(() => {
+    if (panels.journalOpen || panels.exportOpen || panels.browseAll || panels.browseArticle) {
+      void ensureSavedFull()
+    }
+  }, [panels.journalOpen, panels.exportOpen, panels.browseAll, panels.browseArticle, ensureSavedFull])
   const navigate = useNavigate()
   /** 生词浏览页的筛选也走 URL query：刷新 / 分享回到同一组筛选（只 replace，不堆历史）。 */
   const browseFilters = useBrowseFilters(route.panel === 'browse-article' ? 'article' : 'all')
@@ -366,6 +373,7 @@ export default function ReaderApp() {
     doc,
     setDoc,
     saved,
+    loadSavedById,
     setSaved,
     savedLoaded,
   })
@@ -484,6 +492,7 @@ export default function ReaderApp() {
     articles,
     library,
     saved,
+    ensureSavedFull,
     learning: learningData,
     setters: learningSetters,
     writingHistory: services.writingHistory,

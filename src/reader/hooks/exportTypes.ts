@@ -20,5 +20,7 @@ export interface ExportParams {
   persistNow: (library: VocabLibrary) => Promise<void>
   flash: (message: string) => void
   setSaved: (list: SavedArticle[]) => void
+  /** 备份需要全量文章；首屏只持有元数据时在这里懒加载。 */
+  ensureSavedFull?: () => Promise<SavedArticle[]>
   setWritingHistory: (v: WritingRecord[]) => void
 }

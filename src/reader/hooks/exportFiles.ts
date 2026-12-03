@@ -10,7 +10,7 @@ import { readJson } from '../storage'
 import type { ExportParams } from './exportTypes'
 
 /** 下载 / 词表 / 文章包等“生成文件”动作；不读写应用状态。 */
-export function createExportFiles({ library, saved, learning, writingHistory, visibleBatch, flash }: ExportParams) {
+export function createExportFiles({ library, saved, ensureSavedFull, learning, writingHistory, visibleBatch, flash }: ExportParams) {
   const { sessions, studyDays, activity, practice, mistakes, retells, studiedDays, skimmed, kindStats, answerEvents, goldenDrills, writingErrorProgress, productionProgress, readDone, readGoal, goalMemo } =
     learning
 
@@ -63,12 +63,13 @@ export function createExportFiles({ library, saved, learning, writingHistory, vi
   }
 
   /** 导出全部：词库 + 已保存的文章 + 统计，一个 JSON 换电脑用。 */
-  const exportAll = () => {
+  const exportAll = async () => {
+    const articles = ensureSavedFull ? await ensureSavedFull() : saved
     const backup = {
       version: 1,
       exportedAt: new Date().toISOString(),
       library,
-      articles: saved,
+      articles,
       stats: sessions,
       studyStats: studyDays,
       activity,
@@ -99,15 +100,16 @@ export function createExportFiles({ library, saved, learning, writingHistory, vi
    * 导出文章包（单篇 / 多篇）：正文 + AI 结果 + 这篇的词条 / 语言点 + 能归属到这篇的学习记录。
    * 只认已保存文章（正文和 AI 结果在 SavedArticle 里）；没保存就提示先保存。
    */
-  const doExportArticlePackage = (ids: string[]) => {
+  const doExportArticlePackage = async (ids: string[]) => {
+    const all = ensureSavedFull ? await ensureSavedFull() : saved
     const wanted = new Set(ids)
-    const picked = saved.filter((a) => wanted.has(a.id))
+    const picked = all.filter((a) => wanted.has(a.id))
     if (!picked.length) {
       flash('这篇还没保存：先点「保存」再导出文章包（文章包要带上正文和 AI 结果）')
       return
     }
     const pkg = buildArticlePackage({
-      articles: saved,
+      articles: all,
       articleIds: picked.map((a) => a.id),
       library,
       learning: { ...learning, writingHistory },

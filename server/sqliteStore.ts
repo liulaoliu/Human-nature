@@ -266,6 +266,14 @@ export interface Store {
   listLearningSnapshots(): LearningSnapshotMeta[]
   restoreLearningSnapshot(at: string): boolean
   listArticles(): unknown[]
+  listArticleMeta(): {
+    id: string
+    title: string
+    book?: string
+    sourceKey?: string | null
+    createdAt?: string
+    updatedAt: string
+  }[]
   getArticle(id: string): unknown
   saveArticle(article: unknown): void
   removeArticle(id: string): void
@@ -531,6 +539,21 @@ export function openStore(dbPath: string): Store | null {
           writeLearning(db, data)
           return { migrated: true, value: view() }
         })
+      },
+      listArticleMeta() {
+        return db
+          .prepare(
+            'SELECT id, title, book, source_key, created_at, updated_at FROM articles ORDER BY updated_at DESC',
+          )
+          .all()
+          .map((r) => ({
+            id: String(r.id),
+            title: String(r.title ?? ''),
+            ...(r.book ? { book: String(r.book) } : {}),
+            sourceKey: r.source_key == null ? null : String(r.source_key),
+            ...(r.created_at ? { createdAt: String(r.created_at) } : {}),
+            updatedAt: String(r.updated_at),
+          }))
       },
       listArticles() {
         return db

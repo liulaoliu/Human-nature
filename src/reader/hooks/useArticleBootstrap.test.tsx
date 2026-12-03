@@ -4,9 +4,9 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { useArticleBootstrap } from './useArticleBootstrap'
 import { installFakeStorage } from '../testStorage'
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), reconcile: vi.fn() }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), listMeta: vi.fn(), get: vi.fn(), reconcile: vi.fn() }))
 vi.mock('../../adapters/articleRepo', () => ({
-  createArticleRepo: () => ({ list: mocks.list, get: mocks.get, reconcile: mocks.reconcile }),
+  createArticleRepo: () => ({ list: mocks.list, listMeta: mocks.listMeta, get: mocks.get, reconcile: mocks.reconcile }),
 }))
 
 let restoreStorage: () => void = () => {}
@@ -24,6 +24,7 @@ function mockBookFetch(ok = true) {
 beforeEach(() => {
   restoreStorage = installFakeStorage()
   mocks.list.mockReset()
+  mocks.listMeta.mockReset().mockResolvedValue(null)
   mocks.get.mockReset().mockResolvedValue(null)
   mocks.reconcile.mockReset().mockResolvedValue(undefined)
   localStorage.clear()
@@ -67,17 +68,46 @@ describe('useArticleBootstrap', () => {
     const article = { id: 'a1', title: 'A', sentences: [] }
     const full = [article, { id: 'a2', title: 'B', sentences: [] }]
     localStorage.setItem('reader:last', JSON.stringify({ id: 'a1', key: null }))
+    mocks.listMeta.mockResolvedValue([])
     mocks.get.mockResolvedValue(article)
-    let resolveList: (v: unknown) => void = () => {}
-    mocks.list.mockReturnValue(new Promise((resolve) => (resolveList = resolve)))
+    mocks.list.mockResolvedValue(full)
     mockBookFetch()
 
     const { result } = renderHook(() => useArticleBootstrap())
     await waitFor(() => expect(result.current.savedLoaded).toBe(true))
     expect(mocks.get).toHaveBeenCalledWith('a1')
     expect(result.current.saved).toEqual([article])
-    await act(async () => resolveList(full))
-    await waitFor(() => expect(result.current.saved).toEqual(full))
+    expect(mocks.list).not.toHaveBeenCalled()
+    await act(async () => {
+      await result.current.ensureSavedFull()
+    })
+    expect(result.current.saved).toEqual(full)
+  })
+
+  it('有目录元数据时先占位，打开哪篇才取正文；全量由 ensureSavedFull 懒加载', async () => {
+    const full = { id: 'a1', title: 'A', text: 'Full body', paragraphs: [], sentences: [], updatedAt: '2026-01-01T00:00:00.000Z' }
+    const meta = [
+      { id: 'a1', title: 'A', updatedAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'a2', title: 'B', updatedAt: '2026-01-02T00:00:00.000Z' },
+    ]
+    localStorage.setItem('reader:last', JSON.stringify({ id: 'a1', key: null }))
+    mocks.listMeta.mockResolvedValue(meta)
+    mocks.get.mockResolvedValue(full)
+    mocks.list.mockResolvedValue([full, { ...full, id: 'a2', title: 'B' }])
+    mockBookFetch()
+
+    const { result } = renderHook(() => useArticleBootstrap())
+    await waitFor(() => expect(result.current.savedLoaded).toBe(true))
+    expect(mocks.list).not.toHaveBeenCalled()
+    expect(result.current.saved).toHaveLength(2)
+    expect(result.current.saved.find((a) => a.id === 'a1')?.text).toBe('Full body')
+    expect(result.current.saved.find((a) => a.id === 'a2')?.text).toBe('')
+
+    await act(async () => {
+      await result.current.ensureSavedFull()
+    })
+    expect(mocks.list).toHaveBeenCalledTimes(1)
+    expect(result.current.saved.find((a) => a.id === 'a2')?.text).toBe('Full body')
   })
 
   it('迁移失败只 warn，不挡列表', async () => {

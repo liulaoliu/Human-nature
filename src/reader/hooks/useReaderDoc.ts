@@ -31,6 +31,8 @@ export interface UseReaderDocParams {
   articleTitle: string
   setArticleTitle: (v: string) => void
   saved: SavedArticle[]
+  /** 占位目录里只有元数据；按 id 取完整正文。 */
+  loadSavedById: (id: string) => Promise<SavedArticle | null>
   setSaved: (v: SavedArticle[]) => void
   /** 「已保存文章」是否已从 IndexedDB 取回（未取回前不自动恢复）。 */
   savedLoaded: boolean
@@ -76,6 +78,7 @@ export function useReaderDoc({
   articleTitle,
   setArticleTitle,
   saved,
+  loadSavedById,
   setSaved,
   savedLoaded,
   savedId,
@@ -118,6 +121,7 @@ export function useReaderDoc({
     setDoc,
     setArticleTitle,
     saved,
+    loadSavedById,
     setSavedId,
     savedLoaded,
     setSourceText,

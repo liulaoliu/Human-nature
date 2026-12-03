@@ -210,6 +210,12 @@ export async function handleStoreApi(
       return
     }
 
+    if (path === '/articles/meta' && method === 'GET') {
+      const body = JSON.stringify({ ok: true, articles: store.listArticleMeta() })
+      await sendBigJson(req, res, 200, body, contentKey('articles-meta', body))
+      return
+    }
+
     if (path === '/articles' && method === 'GET') {
       const body = JSON.stringify({ ok: true, articles: store.listArticles() })
       await sendBigJson(req, res, 200, body, contentKey('articles', body))

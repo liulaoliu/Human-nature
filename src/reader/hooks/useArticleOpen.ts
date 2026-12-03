@@ -19,6 +19,8 @@ export interface UseArticleOpenParams {
   setDoc: Dispatch<SetStateAction<ReaderDoc | null>>
   setArticleTitle: (v: string) => void
   saved: SavedArticle[]
+  /** 占位目录里只有元数据；按 id 取完整正文。 */
+  loadSavedById: (id: string) => Promise<SavedArticle | null>
   setSavedId: (v: string | null) => void
   savedLoaded: boolean
   setSourceText: (v: string) => void
@@ -40,6 +42,7 @@ export function useArticleOpen({
   setDoc,
   setArticleTitle,
   saved,
+  loadSavedById,
   setSavedId,
   savedLoaded,
   setSourceText,
@@ -133,7 +136,8 @@ export function useArticleOpen({
     (key: string) => {
       const existing = saved.find((a) => a.sourceKey === key)
       if (existing) {
-        loadSaved(existing)
+        if (existing.text) loadSaved(existing)
+        else void loadSavedById(existing.id).then((a) => a && loadSaved(a))
         return
       }
       const text = book?.[key]?.text
@@ -141,7 +145,7 @@ export function useArticleOpen({
       loadText(key, text, book?.[key]?.title ?? key, null)
       remember(key, null)
     },
-    [saved, book, loadSaved, loadText, remember],
+    [saved, book, loadSaved, loadSavedById, loadText, remember],
   )
 
   // 启动后恢复「上次打开的文章」
@@ -163,23 +167,28 @@ export function useArticleOpen({
     if (!last) return
     if (last.id) {
       const a = saved.find((x) => x.id === last.id)
-      if (a) {
+      if (a?.text) {
         loadSaved(a)
         return
       }
+      void loadSavedById(last.id).then((full) => {
+        if (full) loadSaved(full)
+      })
+      return
     }
     if (last.key && book?.[last.key]) loadFromBook(last.key)
-  }, [book, saved, savedLoaded, loadSaved, loadFromBook])
+  }, [book, saved, savedLoaded, loadSaved, loadSavedById, loadFromBook])
 
   const onPick = useCallback(
     (value: string) => {
       if (value.startsWith('b:')) loadFromBook(value.slice(2))
       else if (value.startsWith('s:')) {
         const a = saved.find((x) => x.id === value.slice(2))
-        if (a) loadSaved(a)
+        if (a?.text) loadSaved(a)
+        else void loadSavedById(value.slice(2)).then((full) => full && loadSaved(full))
       }
     },
-    [loadFromBook, loadSaved, saved],
+    [loadFromBook, loadSaved, loadSavedById, saved],
   )
 
   return { loadText, loadSaved, loadFromBook, onPick }

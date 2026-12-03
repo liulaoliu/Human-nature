@@ -1,4 +1,4 @@
-import type { ArticleRepoPort, SavedArticle } from '../core/ports'
+import type { ArticleMeta, ArticleRepoPort, SavedArticle } from '../core/ports'
 import { storeHealth, storeRequest } from './storeApi'
 import { HybridMode } from './hybridMode'
 
@@ -280,6 +280,30 @@ export class HybridArticleRepo implements ArticleRepoPort {
       // 迁移失败不阻塞阅读：list() 仍会把本地较新的版本合并进来。
       this.hybrid.fail()
     }
+  }
+
+  async listMeta(): Promise<ArticleMeta[]> {
+    if (await this.useSqlite()) {
+      try {
+        const r = await storeRequest<{ articles: ArticleMeta[] }>('/articles/meta')
+        const syncById = new Map((await this.local.listSync()).map((m) => [m.id, m]))
+        return r.articles
+          .filter((a) => !syncById.get(a.id)?.pendingDelete)
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      } catch {
+        this.hybrid.fail()
+      }
+    }
+    return (await this.local.list())
+      .map((a) => ({
+        id: a.id,
+        title: a.title,
+        ...(a.book ? { book: a.book } : {}),
+        sourceKey: a.sourceKey,
+        ...(a.createdAt ? { createdAt: a.createdAt } : {}),
+        updatedAt: a.updatedAt,
+      }))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
   async list(): Promise<SavedArticle[]> {
