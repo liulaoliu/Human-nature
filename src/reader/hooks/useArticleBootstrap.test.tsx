@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { useArticleBootstrap } from './useArticleBootstrap'
+import { installFakeStorage } from '../testStorage'
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), reconcile: vi.fn() }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), reconcile: vi.fn() }))
 vi.mock('../../adapters/articleRepo', () => ({
-  createArticleRepo: () => ({ list: mocks.list, reconcile: mocks.reconcile }),
+  createArticleRepo: () => ({ list: mocks.list, get: mocks.get, reconcile: mocks.reconcile }),
 }))
+
+let restoreStorage: () => void = () => {}
 
 function mockBookFetch(ok = true) {
   const fn = vi.fn(async () => ({
@@ -19,8 +22,16 @@ function mockBookFetch(ok = true) {
 }
 
 beforeEach(() => {
+  restoreStorage = installFakeStorage()
   mocks.list.mockReset()
+  mocks.get.mockReset().mockResolvedValue(null)
   mocks.reconcile.mockReset().mockResolvedValue(undefined)
+  localStorage.clear()
+})
+afterEach(() => {
+  restoreStorage()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 afterEach(() => {
@@ -50,6 +61,23 @@ describe('useArticleBootstrap', () => {
     expect(result.current.articles.current).toBeTruthy()
     await waitFor(() => expect(result.current.book).toEqual({ books: [] }))
     expect(result.current.bookError).toBe(false)
+  })
+
+  it('恢复上次文章只取单篇，全量列表在后台补齐', async () => {
+    const article = { id: 'a1', title: 'A', sentences: [] }
+    const full = [article, { id: 'a2', title: 'B', sentences: [] }]
+    localStorage.setItem('reader:last', JSON.stringify({ id: 'a1', key: null }))
+    mocks.get.mockResolvedValue(article)
+    let resolveList: (v: unknown) => void = () => {}
+    mocks.list.mockReturnValue(new Promise((resolve) => (resolveList = resolve)))
+    mockBookFetch()
+
+    const { result } = renderHook(() => useArticleBootstrap())
+    await waitFor(() => expect(result.current.savedLoaded).toBe(true))
+    expect(mocks.get).toHaveBeenCalledWith('a1')
+    expect(result.current.saved).toEqual([article])
+    await act(async () => resolveList(full))
+    await waitFor(() => expect(result.current.saved).toEqual(full))
   })
 
   it('迁移失败只 warn，不挡列表', async () => {
