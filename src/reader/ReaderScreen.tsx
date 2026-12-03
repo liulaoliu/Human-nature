@@ -1,7 +1,7 @@
 import { useMemo, type ComponentProps } from 'react'
 import { articleKey } from '../core/docSignature'
 import type { ArticleBook } from '../core/matchArticle'
-import type { SavedArticle } from '../core/ports'
+import type { BookSummary, SavedArticle } from '../core/ports'
 import type { Sentence, VocabLibrary } from '../types/document'
 import type { ReaderDoc } from './hooks/useReaderDoc'
 import ReaderShell from './ReaderShell'
@@ -62,6 +62,25 @@ export interface ReaderScreenProps {
   // ---- 文章 / 词库 / 选区状态 ----
   saved: SavedArticle[]
   book: ArticleBook | null
+  /**
+   * 书目录（每本多少篇，来自 `GET /books`）。
+   * `null` = 老服务端没有这个接口 / 还在加载，顶栏回退到「按已加载目录自己数」。
+   */
+  savedBooks: BookSummary[] | null
+  /**
+   * 目录分页：当前读哪本书 + 还能不能往后翻。
+   *
+   * 状态在 `useArticleBootstrap` 里，因为切换书要触发那一本的第一页请求；
+   * 顶栏只是把值渲染成下拉框、把 `onLoadMoreSaved` 接到「加载更多」按钮。
+   */
+  savedPaging: {
+    /** `全部` / `单篇` / 书名。 */
+    scope: string
+    onScopeChange: (value: string) => void
+    hasMore: boolean
+    loading: boolean
+    onLoadMore: () => void
+  }
   library: VocabLibrary
   articleIdentity: string
   articleTitle: string

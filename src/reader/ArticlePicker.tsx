@@ -15,6 +15,10 @@ interface Props {
   onPick: (value: string) => void
   /** 文章标识（内置=book key，已保存=savedId）→ **第一次**读完的日期键 */
   readDays?: Record<string, string>
+  /** 当前这本书还有没有没拉到目录里的下一页（目录按书 + 游标分页）。 */
+  hasMore?: boolean
+  loadingMore?: boolean
+  onLoadMore?: () => void
 }
 
 /**
@@ -29,6 +33,9 @@ export default function ArticlePicker({
   currentValue,
   onPick,
   readDays = {},
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
 }: Props) {
   const [open, setOpen] = useState(false)
   const [closed, setClosed] = useState<Set<string>>(new Set())
@@ -293,7 +300,15 @@ export default function ArticlePicker({
             </div>
           )}
 
-          {shownBuiltin.length === 0 && shownGroups.length === 0 && (
+          {onLoadMore && hasMore && (
+            <div className="picker-section">
+              <button className="picker-more" onClick={onLoadMore} disabled={loadingMore}>
+                {loadingMore ? '正在加载…' : '加载更多 ↓'}
+              </button>
+            </div>
+          )}
+
+          {shownBuiltin.length === 0 && shownGroups.length === 0 && !hasMore && (
             <div className="muted picker-empty">{q ? '没搜到匹配的文章' : '都读完了 🎉'}</div>
           )}
         </div>

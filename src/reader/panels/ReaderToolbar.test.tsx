@@ -50,6 +50,9 @@ function props(over: Partial<ReaderToolbarProps> = {}): ReaderToolbarProps {
     savedBooks: [],
     savedBook: '全部',
     onSavedBookChange: noop,
+    savedHasMore: false,
+    savedLoadingMore: false,
+    onLoadMoreSaved: noop,
     shownKeys: [],
     currentValue: '',
     onPickArticle: noop,
@@ -443,5 +446,22 @@ describe('ReaderToolbar：编辑态与显示设置', () => {
     const select = screen.getByTitle('按书 / 期次筛选已保存文章')
     fireEvent.change(select, { target: { value: 'economist20260912' } })
     expect(onSavedBookChange).toHaveBeenCalledWith('economist20260912')
+  })
+
+  it('还有下一页时选择器里有「加载更多」，点它走回调', () => {
+    const onLoadMoreSaved = vi.fn()
+    renderInRouter(
+      <ReaderToolbar
+        {...props({
+          saved,
+          savedGroups: [['单篇', saved]],
+          savedHasMore: true,
+          onLoadMoreSaved,
+        })}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /选择文章/ }))
+    fireEvent.click(screen.getByText('加载更多 ↓'))
+    expect(onLoadMoreSaved).toHaveBeenCalledTimes(1)
   })
 })

@@ -27,6 +27,8 @@ export interface ReaderAppModel {
 
   saved: ReaderScreenProps['saved']
   book: ReaderScreenProps['book']
+  savedBooks: ReaderScreenProps['savedBooks']
+  savedPaging: ReaderScreenProps['savedPaging']
   bookError: ReaderScreenProps['bookError']
   library: ReaderScreenProps['library']
   articleIdentity: string
@@ -86,6 +88,8 @@ export function toReaderScreenProps(app: ReaderAppModel): ReaderScreenProps {
 
     saved: app.saved,
     book: app.book,
+    savedBooks: app.savedBooks,
+    savedPaging: app.savedPaging,
     library: app.library,
     articleIdentity: app.articleIdentity,
     articleTitle: d.articleTitle,

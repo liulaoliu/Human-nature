@@ -30,6 +30,10 @@ export interface ReaderToolbarProps {
   savedBooks: [string, number][]
   savedBook: string
   onSavedBookChange: (value: string) => void
+  /** 目录分页：当前这本还有没有下一页、正在不在拉、点「加载更多」干什么。 */
+  savedHasMore: boolean
+  savedLoadingMore: boolean
+  onLoadMoreSaved: () => void
   shownKeys: string[]
   /** 文章标识 → 第一次读完的日期键（选择器里标「✓ 已读」并可只看未读） */
   readDays?: Record<string, string>
@@ -132,6 +136,9 @@ export default function ReaderToolbar({
   savedBooks,
   savedBook,
   onSavedBookChange,
+  savedHasMore,
+  savedLoadingMore,
+  onLoadMoreSaved,
   shownKeys,
   readDays,
   currentValue,
@@ -271,6 +278,9 @@ export default function ReaderToolbar({
             readDays={readDays}
             currentValue={currentValue}
             onPick={onPickArticle}
+            hasMore={savedHasMore}
+            loadingMore={savedLoadingMore}
+            onLoadMore={onLoadMoreSaved}
           />
         )}
         {hasDoc && !editing && (

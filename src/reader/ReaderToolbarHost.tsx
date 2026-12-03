@@ -19,6 +19,10 @@ export interface ReaderToolbarHostProps {
   savedBooks: [string, number][]
   savedBook: string
   onSavedBookChange: (value: string) => void
+  /** 目录分页：当前这本还有没有下一页、正在不在拉、点「加载更多」干什么。 */
+  savedHasMore: boolean
+  savedLoadingMore: boolean
+  onLoadMoreSaved: () => void
   /** 文章标识 → 第一次读完的日期键。 */
   readDays: Record<string, string>
   currentValue: string
@@ -124,6 +128,9 @@ export default function ReaderToolbarHost({
   savedBooks,
   savedBook,
   onSavedBookChange,
+  savedHasMore,
+  savedLoadingMore,
+  onLoadMoreSaved,
   readDays,
   currentValue,
   doc,
@@ -166,6 +173,9 @@ export default function ReaderToolbarHost({
       savedBooks={savedBooks}
       savedBook={savedBook}
       onSavedBookChange={onSavedBookChange}
+      savedHasMore={savedHasMore}
+      savedLoadingMore={savedLoadingMore}
+      onLoadMoreSaved={onLoadMoreSaved}
       shownKeys={docApi.shownKeys}
       readDays={readDays}
       currentValue={currentValue}

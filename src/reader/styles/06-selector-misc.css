@@ -136,6 +136,20 @@
 }
 .picker-item.read .picker-item-title { opacity: 0.62; }
 .picker-empty { padding: 10px 12px; font-size: 13px; }
+/* 目录分页：当前这本还有下一页时的「加载更多」，虚线框表示「还有，但没拉」 */
+.picker-more {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px dashed var(--line);
+  background: transparent;
+  border-radius: 7px;
+  color: var(--dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+.picker-more:hover:not(:disabled) { color: var(--fg); border-color: var(--accent); }
+.picker-more:disabled { cursor: default; opacity: 0.66; }
 
 /* 微观交互 & 响应式 */
 .sent { transition: background 0.12s var(--ease); }

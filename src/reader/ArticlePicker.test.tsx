@@ -182,6 +182,65 @@ function openPicker(currentValue: string, book: ArticleBook = pickerBook) {
   return document.querySelector<HTMLElement>('.picker-pop')!
 }
 
+describe('ArticlePicker：目录分页的「加载更多」', () => {
+  function openPaging(props: { hasMore?: boolean; loadingMore?: boolean; onLoadMore?: () => void }) {
+    const list = [saved('s1', 'Alpha saved')]
+    render(
+      <ArticlePicker
+        book={{}}
+        saved={list}
+        savedGroups={[['单篇', list]]}
+        builtinKeys={[]}
+        currentValue=""
+        onPick={vi.fn()}
+        {...props}
+      />,
+    )
+    fireEvent.click(screen.getByTitle('选择文章'))
+  }
+
+  it('还有下一页时露出按钮，点它回调一次', () => {
+    const onLoadMore = vi.fn()
+    openPaging({ hasMore: true, onLoadMore })
+
+    fireEvent.click(screen.getByText('加载更多 ↓'))
+    expect(onLoadMore).toHaveBeenCalledTimes(1)
+  })
+
+  it('正在拉时按钮禁用并换成「正在加载…」', () => {
+    const onLoadMore = vi.fn()
+    openPaging({ hasMore: true, loadingMore: true, onLoadMore })
+
+    const btn = screen.getByText('正在加载…') as HTMLButtonElement
+    expect(btn.disabled).toBe(true)
+    fireEvent.click(btn)
+    expect(onLoadMore).not.toHaveBeenCalled()
+  })
+
+  it('到头了（hasMore=false）就不显示按钮', () => {
+    openPaging({ hasMore: false, onLoadMore: vi.fn() })
+    expect(screen.queryByText('加载更多 ↓')).toBeNull()
+  })
+
+  it('还有下一页时，空分组不显示「都读完了」', () => {
+    render(
+      <ArticlePicker
+        book={{}}
+        saved={[]}
+        savedGroups={[]}
+        builtinKeys={[]}
+        currentValue=""
+        onPick={vi.fn()}
+        hasMore
+        onLoadMore={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByTitle('选择文章'))
+    expect(screen.queryByText('都读完了 🎉')).toBeNull()
+    expect(screen.getByText('加载更多 ↓')).toBeTruthy()
+  })
+})
+
 describe('ArticlePicker：打开时定位当前文章', () => {
   it('定位目录里的当前行，而不是「最近打开」里的副本', () => {
     localStorage.setItem('reader:recentArticles', JSON.stringify(['s:s2']))

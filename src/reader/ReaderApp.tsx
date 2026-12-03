@@ -24,6 +24,7 @@ import { useArticleWorkspace } from './hooks/useArticleWorkspace'
 import { useReaderViewData } from './hooks/useReaderViewData'
 import { useSessionServices } from './hooks/useSessionServices'
 import ReaderScreenFromModel, { type ReaderAppModel } from './ReaderScreenFromModel'
+import { savedCatalogModel } from './savedCatalogModel'
 import { useAiServices } from './hooks/useAiServices'
 import { useArticleDocState, usePasteState, useReaderHighlightState } from './hooks/useReaderLocalState'
 import { useArticleUiActions } from './hooks/useArticleUiActions'
@@ -79,9 +80,11 @@ export default function ReaderApp() {
   /** 逻辑「今天」的日期键（04:00 结算），多处统计共用一份。 */
   const todayKey = dayKeyLocal(new Date())
 
-  // 启动加载：已保存文章列表 + 内置文章目录（IO 收口在 useArticleBootstrap）
-  const { book, bookError, saved, setSaved, savedLoaded, articles, ensureSavedFull, loadSavedById } =
-    useArticleBootstrap(flash)
+  // 启动加载：书目录 + 当前书第一页目录 + 内置文章目录（IO 收口在 useArticleBootstrap）
+  const {
+    book, bookError, books, savedBook, setSavedBook, savedHasMore, savedLoadingMore, loadMoreSaved,
+    saved, setSaved, savedLoaded, articles, ensureSavedFull, loadSavedById,
+  } = useArticleBootstrap(flash)
 
   // 词库：读回 / 迁移清洗 / 唯一写入口 —— 全在 hooks/useVocabLibrary
   const { library, libraryRef, libraryLoaded, persist, persistNow } = useVocabLibrary({ flash })
@@ -738,6 +741,7 @@ export default function ReaderApp() {
     articleRouting,
     saved,
     book,
+    ...savedCatalogModel({ books, savedBook, setSavedBook, savedHasMore, savedLoadingMore, loadMoreSaved }),
     bookError,
     library,
     articleIdentity,
