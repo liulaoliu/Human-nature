@@ -130,23 +130,51 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
 ## 四、数据库长什么样
 
 文件：`data/xueba.db`（可用 `XUEBA_DB` 覆盖），目录随项目，已被 `.gitignore` 忽略。
-schema 版本：`PRAGMA user_version = 15`（v3 建学习记录表，v4 修旧词条的标题式文章 id，v7 加答题事件与聚合基线，v8 加回译存档，v9 加 D老师小课堂进度，v10 给 `writing_records` 补 `source / sentence_id / exam_id`，v11 加错因复习状态，v12 恢复**节流版**学习记录快照，v13 加奶牛工棚目标块进度，v14 去重老库 `answer_events` 并补上唯一索引 `idx_answer_events_key`，v15 建目录分页 / 标题搜索的覆盖索引 `idx_articles_catalog`；v5 的旧快照表当时退役，v6 的文章上一版也退役，只保留版本号）。
+schema 版本：`PRAGMA user_version = 17`（v3 建学习记录表，v4 修旧词条的标题式文章 id，v7 加答题事件与聚合基线，v8 加回译存档，v9 加 D老师小课堂进度，v10 给 `writing_records` 补 `source / sentence_id / exam_id`，v11 加错因复习状态，v12 恢复**节流版**学习记录快照，v13 加奶牛工棚目标块进度，v14 去重老库 `answer_events` 并补上唯一索引 `idx_answer_events_key`，v15 建目录分页 / 标题搜索的索引 `idx_articles_catalog`，v16 把它补成不回表的覆盖索引，v17 给语言点投影建 `idx_lang_points_article_sentence`；v5 的旧快照表当时退役，v6 的文章上一版也退役，只保留版本号）。
 
-**v15 覆盖索引（2026-12-04）** —— 加它之前，目录翻页和标题搜索在 1,033 篇上各要 **90ms**：
+**v15 索引（2026-12-04）** —— 加它之前，目录翻页和标题搜索在 1,033 篇上各要 **90ms**：
 
-| 查询 | 加索引前 | 加索引后 |
-|---|---|---|
-| 目录第一页 | 92.1ms（`SCAN articles` + temp b-tree） | **17.5ms** |
-| 目录第 2 页（keyset） | 91.7ms | **17.8ms** |
-| 标题搜索 `%econom%` | 90.2ms | **0.4ms** |
+| 查询 | 加索引前 | v15 | v16（覆盖，最终） |
+|---|---|---|---|
+| 目录第一页 | 92.1ms（`SCAN articles` + temp b-tree） | 17.5ms（`USING INDEX`，回表） | **0.11ms** |
+| 目录第 2 页（keyset） | 91.7ms | 17.8ms | **0.13ms** |
+| 标题搜索 `%econom%` | 90.2ms | 0.4ms | **0.30ms** |
 
-索引 0.13MB，库 94.4 → 94.5MB。**根因不是 `LIKE`**：`articles` 一行装着整份 payload（25MB / 6306 页），
+索引 0.18MB，库 94.4 → 94.5MB。**根因不是 `LIKE`**：`articles` 一行装着整份 payload（25MB / 6306 页），
 目录要读的 `title` / `book` / `source_key` / `created_at` 都不在主键索引里，SQLite 只能整表扫。
-两个必须注意的点：
+三个必须注意的点：
 - 索引第一列是**表达式** `COALESCE(created_at, updated_at)`，必须与 `server/articlePaging.ts` 的
   `META_ORDER_KEY` **逐字一致**，否则认不出来、退回 temp b-tree 排序；
-- 搜索仍是 `title LIKE '%词%'`，**前缀通配符用不上 B 树**。它变快是因为只扫 0.13MB 索引页
+- **v16 才是终点**：v15 只带了 `book` / `source_key`，漏了目录行还要返回的 `created_at` /
+  `updated_at`，于是每行都得回表 —— 计划是 `USING INDEX` 而不是 `USING COVERING INDEX`，
+  卡在 17.7ms。v16 先 `DROP` 再重建同名索引补齐这两列（同名索引已存在时 `CREATE` 不会改列）。
+  **少了任何一列都会悄悄退回回表**，`server/sqliteStore.catalogIndex.test.ts` 断言计划里必须
+  有 `COVERING`，盯的就是这个；
+- 搜索仍是 `title LIKE '%词%'`，**前缀通配符用不上 B 树**。它变快是因为只扫 0.18MB 索引页
   而不是 25MB 数据页。真到十万级仍要 FTS5（见 `TODO.md` 的潜在技术债）。
+
+**v17 语言点投影索引（2026-12-04）** —— `GET /articles/digest` 打开日志要 **120.6ms**
+（63 篇有语言点、3,122 句、3,293 条语言点、14,407 条词条）。分段实测后 46ms 全在句子那一段：
+
+| 段 | 加索引前 | 加索引后 |
+|---|---|---|
+| 篇目录（63 篇） | 15.0ms | 15.0ms |
+| **句子（3,122 句 + `EXISTS lang_points`）** | **40.1ms** | **15.0ms** |
+| 语言点（3,293 条） | 11.4ms | 9.9ms |
+| 词条（14,407 条） | 46.5ms | 46.5ms（**本次没动**） |
+| 整份投影 | **120.6ms** | **87.5ms** |
+
+原来只有 `idx_lang_points_sentence(sentence_id)`，句子那段的 `EXISTS` 只能按 `sentence_id`
+单向查、回来还得核对 `article_id`，计划是 `USING INDEX`（回表）。补
+`idx_lang_points_article_sentence(article_id, sentence_id, ordinal, id, source, structure, grammar, at)`
+之后计划变 `USING COVERING INDEX`。索引 1.15MB，建它 17ms。
+`server/sqliteStore.digestIndex.test.ts` 同样只盯查询计划。
+
+**剩下 34ms 在词条那一段，暂不优化**：`lang_point_id IN (3293 个 id)` 要做 3293 次索引 seek，
+而结果恰好就是整张表（14,407/14,407 行）。试过全表扫（26ms，去掉 `ORDER BY` 16ms）、
+按 `article_id` 前缀范围扫（59ms，优化器反而放弃索引改成 `SCAN`）、临时表 JOIN（118ms）、
+`group_concat` 预聚合（46ms，没省）。根治要给 `lang_point_terms` 加 `article_id` 冗余列
+（回填 54ms、索引 +1.8MB、21.8ms），**只赚 12ms，不划算**，记在 `TODO.md` 等规模再涨一个量级。
 回归测试 `server/sqliteStore.catalogIndex.test.ts` 盯的是**查询计划**（要求出现
 `USING INDEX idx_articles_catalog` 且没有 `TEMP B-TREE`），不是毫秒数 —— 速度随机器变，计划不会。
 

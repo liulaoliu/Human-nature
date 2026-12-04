@@ -434,7 +434,7 @@
 → 拿到 `title` 就 90ms，与 `LIKE`、`ORDER BY` 全都无关。**因为 `articles` 是
 一行装整份 payload 的宽表（25.0MB / 6306 页），任何非索引列都要回表读数据页。**
 
-**修法**：`SCHEMA_V15` 建表达式覆盖索引（0.13MB）
+**修法**：`SCHEMA_V15` 建表达式索引（0.13MB）
 ```sql
 CREATE INDEX IF NOT EXISTS idx_articles_catalog ON articles(
   COALESCE(created_at, updated_at), title, id, book, source_key
@@ -443,24 +443,120 @@ CREATE INDEX IF NOT EXISTS idx_articles_catalog ON articles(
 真实库副本实测：目录第一页 92.1 → **17.5ms**；第 2 页 keyset 91.7 → **17.8ms**；
 标题搜索 90.2 → **0.4ms**。迁移 1.6s，库 94.4 → 94.5MB。
 
-**三个关键选择**
+**但 17.5ms 不是终点 —— v16 才是。** 只看上面的数字会以为「17ms 已经是索引的极限」，
+其实那是**回表**的价钱：v15 的索引里没有 `created_at` / `updated_at`，而目录行**要返回**它们，
+于是每命中一行都得回数据页取这两列。查询计划当时是 `SCAN articles USING INDEX`（有索引但仍回表），
+不是 `USING COVERING INDEX`。v16 先 `DROP` 再重建同名索引、把这两列追加进去：
+
+```sql
+DROP INDEX IF EXISTS idx_articles_catalog;
+CREATE INDEX idx_articles_catalog ON articles(
+  COALESCE(created_at, updated_at), title, id, book, source_key, created_at, updated_at
+);
+```
+
+| 查询 | 无索引 | v15（`USING INDEX`，回表） | v16（`USING COVERING INDEX`） |
+|---|---|---|---|
+| 目录第一页 | 92.1ms | 17.5ms | **0.11ms** |
+| 目录第 2 页（keyset） | 91.7ms | 17.8ms | **0.13ms** |
+| 标题搜索 `%econom%` | 90.2ms | 0.4ms | **0.30ms** |
+
+索引 0.13MB → 0.18MB —— **多花 0.05MB 换 160 倍**。
+
+**四个关键选择**
 - **表达式索引必须逐字复刻排序键**：`COALESCE(created_at, updated_at)` 一旦和
   `server/articlePaging.ts` 的 `META_ORDER_KEY` 写法不一致，SQLite 认不出来，
   立刻退回 `USE TEMP B-TREE FOR ORDER BY`。**改排序键 = 必须同步改索引 + 改测试。**
-- **索引末尾追加 `book` / `source_key`**：目录行要返回它们。带上才能「只用索引」覆盖整个
-  SELECT（计划显示 `SCAN articles USING INDEX`，不回表）。不带的话还是 17ms 那个量级
-  （因为每行还要回表取这两列）。
+- **索引必须把 SELECT 要返回的列全带上**：`book` / `source_key` 带了，`created_at` /
+  `updated_at` 漏了 —— 就这一处遗漏让 0.11ms 变成 17.7ms。**「能不能只用索引」是二值的，
+  少一列就整体作废**，不存在「差不多」。
+- **重建同名索引必须显式 `DROP`**：`CREATE INDEX` 遇到已存在的同名索引会直接跳过，
+  **不会改列**。所以 v16 是 `DROP` + `CREATE`，不是 `IF NOT EXISTS`。这也是为什么不能直接把
+  新列写进 v15 —— 已经跑过 v15 的库拿不到新列。
 - **测试盯查询计划，不盯毫秒**：`server/sqliteStore.catalogIndex.test.ts` 断言计划里出现
-  `USING INDEX idx_articles_catalog` 且没有 `TEMP B-TREE`。毫秒数随机器和页缓存抖动，
-  计划不会 —— 这是「性能断言」唯一稳得住的形式。
+  **`USING COVERING INDEX idx_articles_catalog`** 且没有 `TEMP B-TREE`。注意断言里必须有
+  `COVERING` —— 只写 `USING INDEX` 的话，v15 那种回表状态也会通过（我们就是这么放过它的）。
+  毫秒数随机器和页缓存抖动，计划不会 —— 这是「性能断言」唯一稳得住的形式。
 
 **没解决的**：`title LIKE '%词%'` 的前缀通配符仍然用不上 B 树，快是因为只扫索引页
-（0.13MB）而不是数据页（25MB），**不等于有了全文索引**。正文搜索 / 十万级仍要 FTS5
+（0.18MB）而不是数据页（25MB），**不等于有了全文索引**。正文搜索 / 十万级仍要 FTS5
 （`TODO.md` T2，触发条件 > 2 万篇）。
 
 **教训**：**「慢」先量再猜。** 我上一轮凭直觉把 90ms 归因到「没索引、没 FTS5」，
 结果建 FTS5 的计划其实是浪费 —— 真正的病是宽表回表。一行 `EXPLAIN QUERY PLAN` 就能省掉
 一次错误的重构。
+
+---
+
+## 25. 日志打开的 120ms：`EXISTS` 的索引列顺序（2026-12-04 同日第四轮）
+
+**症状**：目录已经做到 0.1ms 了，但点开「学习日志」还要 **120.6ms**（响应体 1.6MB / gzip 之后
+小得多，所以不是传输问题）。1,033 篇里只有 **63 篇**有语言点、3,122 句、3,293 条语言点、
+14,407 条词条。
+
+**定位手法**：同一份 payload 分四段计时（篇目录 / 句子 / 语言点 / 词条）+ JSON + gzip。
+
+| 段 | 耗时 | 行数 |
+|---|---|---|
+| 篇目录（`EXISTS lang_points`） | 15.0ms | 63 |
+| **句子（`EXISTS lang_points` 按 `article_id + sentence_id`）** | **40.1ms** | 3,122 |
+| 语言点（按 `article_id IN`） | 11.4ms | 3,293 |
+| 词条（按 `lang_point_id IN`） | 46.5ms | 14,407 |
+| `JSON.stringify` | 7.6ms | — |
+| gzip | 67.8ms | — |
+
+**病根**：句子那段查的是
+```sql
+SELECT s.id, s.text FROM article_sentences s WHERE s.article_id IN (...)
+  AND EXISTS (SELECT 1 FROM lang_points lp
+              WHERE lp.article_id = s.article_id AND lp.sentence_id = s.id)
+```
+`lang_points` 上只有 `idx_lang_points_sentence(sentence_id)` 和 `idx_lang_points_article(article_id)`
+**两个单列索引**。`EXISTS` 只能挑一个用：按 `sentence_id` 找回来之后，还得回表核对
+`lp.article_id = s.article_id` 成不成立 —— 计划是 `USING INDEX`（回表），40ms。
+
+**修法**：`SCHEMA_V17` 建一个**把两个谓词列按查询顺序排好的**复合索引
+```sql
+CREATE INDEX IF NOT EXISTS idx_lang_points_article_sentence ON lang_points(
+  article_id, sentence_id, ordinal, id, source, structure, grammar, at
+);
+```
+计划变成 `USING COVERING INDEX`，句子段 40.1 → **15.0ms**；末尾那几个列顺带让紧接的语言点查询
+也免回表（11.4 → 9.9ms）。**整份投影 120.6 → 87.5ms**，索引 1.15MB，建它 17ms。
+
+**三个关键选择**
+- **`article_id` 必须在前、`sentence_id` 在后**：这里两个谓词都是等值比较，B 树只用得上
+  前缀。查询外层已经按 `article_id IN (...)` 过滤了一批文章，`EXISTS` 是「给定文章找句子」，
+  所以先 `article_id` 能直接落到连续区间。**换成 `(sentence_id, article_id)` 就等于没改** ——
+  那正是原来那条单列索引的处境。
+- **索引列要覆盖 `EXISTS` 和后续 SELECT 用到的全部列**：`source` / `structure` / `grammar` /
+  `at` 是紧接着语言点查询要返回的。不带上就只省了句子那次回表，语言点那次照旧 11ms。
+- **测试仍然只盯计划**：`server/sqliteStore.digestIndex.test.ts` 断言
+  `USING COVERING INDEX idx_lang_points_article_sentence` 且无 `TEMP B-TREE`，
+  另加一条「从 v16 升级到 v17」的迁移用例（先 `DROP INDEX` + `PRAGMA user_version = 16`，
+  `ensureSchema` 之后计划必须变覆盖）。
+
+**刻意没优化的：词条那 46.5ms。** `lang_point_terms` 要按 `lang_point_id IN (3293 个 id)` 取
+14,407 行 —— 但 **14,407/14,407，结果就是整张表**。也就是说这 46ms 里有大量索引 seek 是白做的。
+把能想到的都试了一遍（都在真实库副本上量过）：
+
+| 方案 | 耗时 | 结论 |
+|---|---|---|
+| 现状 `IN (3293 个 id)` + `ORDER BY` | 33–47ms | — |
+| 去掉 `ORDER BY` 全表扫 | 16ms | 但顺序就不保证了，JS 侧还得重排 |
+| 按 `article_id` 前缀范围扫（63 段 `OR`） | 59ms | 优化器放弃索引、退成 `SCAN`，**更慢** |
+| 临时表 JOIN | 118ms | **更差** |
+| `group_concat` 按 `(lp, kind)` 预聚合 | 46ms | 行数减半但没省时间（14,407 → 7,158 行） |
+| 给 `lang_point_terms` 加 `article_id` 冗余列 + 索引 | **21.8ms** | 回填 54ms、索引 +1.8MB，**只赚 12ms** |
+
+最后一项能治本，但要动表结构、动投影写入、动离线兜底，**换 12ms 不值得**。
+记在 `TODO.md` T5，触发条件是词条规模再涨一个量级（比如 > 5 万条）或投影超过 200ms。
+
+**教训**：**索引不是「有就行」，列顺序和覆盖范围都是硬约束。** 这一轮两条索引（v16、v17）
+都是同一个病：**索引在，但没让查询「只在索引里完成」** —— 一次是漏了返回列，一次是谓词列顺序。
+两次的症状都是「慢 20–40 倍」，两次的修法都不改一行 SQL。所以：
+**看到「已有索引还慢」，第一件事是 `EXPLAIN QUERY PLAN` 看有没有 `COVERING`。**
+
 
 ---
 

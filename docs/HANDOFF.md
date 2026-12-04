@@ -2,17 +2,91 @@
 
 最近一次：**2026-12-04** · 上一次：**2026-12-03**
 
+## 2026-12-04（第三轮：两条索引都补齐成「不回表」）
+
+> 起因是用户说「债还剩两条」：① 选择器虚拟滚动 ② `title` 没索引、没 FTS5。
+> 结果两条都没照原样做 —— ② 上一轮已经把索引建了但**建得不完整**，① 量下来**还没到阈值**。
+> **这一轮没有改一行 SQL**，全部收益来自索引列。
+
+### 结论先说
+
+| 原来的判断 | 实际情况 |
+|---|---|
+| `title` 没索引（第二轮已建 v15） | 建了，但**漏了要返回的 `created_at` / `updated_at`** → 每行回表，17.7ms 而不是 0.11ms |
+| 「17ms 已经是索引的极限」 | 不是。补成覆盖索引后 **0.11ms（160 倍）**，只多 0.05MB |
+| 选择器要虚拟滚动 | 1,033 篇实测不卡（首屏只加载当前这本 66 篇）。**没到阈值，记进 `TODO.md` T1** |
+| 日志打开 120ms 是传输问题 | 不是。响应体 1.6MB / gzip 快，**80ms 是 SQL**，其中 40ms 在句子查询 |
+
+### schema v15 → v17
+
+- **`SCHEMA_V16`**：`DROP` + `CREATE` 重建 `idx_articles_catalog`，把 `created_at` / `updated_at`
+  追加进索引。**为什么必须新开版本而不是改进 v15**：`CREATE INDEX` 遇到同名索引会静默跳过、
+  不会改列，已经跑过 v15 的库永远拿不到新列。
+- **`SCHEMA_V17`**：新建 `idx_lang_points_article_sentence(article_id, sentence_id, ordinal, id,
+  source, structure, grammar, at)`。病根是 `EXISTS (lang_points WHERE article_id = s.article_id
+  AND sentence_id = s.id)` 只有两个**单列**索引，SQLite 只能挑一个用、回来再核对另一列。
+  **`article_id` 必须在前** —— 换成 `(sentence_id, article_id)` 等于没建。
+
+### 实测（真实库 `data/xueba.db` 副本，1,033 篇）
+
+| 查询 | 无索引 | v15 | v16 / v17 |
+|---|---|---|---|
+| 目录第一页 | 92.1ms | 17.5ms | **0.11ms** |
+| 目录第 2 页（keyset） | 91.7ms | 17.8ms | **0.13ms** |
+| 标题搜索 `%econom%` | 90.2ms | 0.4ms | **0.30ms** |
+| 语言点投影的句子查询 | 38.5ms | 38.5ms | **14.4ms** |
+| 整份语言点投影（`/articles/digest`） | — | 120.6ms | **87.5ms** |
+
+迁移 130ms，索引合计 8,756KB → 9,988KB（+1.2MB），库 94.5MB。
+迁移已在用户库上跑过（重启 5173 时自动执行，备份 `data/backups/xueba-v15-*.db`）。
+
+### 服务端接口实测（重启后，`/api/store/*`）
+
+`/health` 200、`/books` 200（14 本 / 1033 篇）、目录第一页 200（100 条 `hasMore=true`）、
+`"单篇"` 第 2 页正常收尾、搜索 `q=econom` 200（23 篇）、`/articles/digest?limit=200` 200（63 篇）。
+`limit=500` 翻 3 页去重 **1,033 篇，不漏不重**。
+稳态耗时（含 JSON + gzip + 传输，min/中位）：health 1.5/9.4ms、books 1.8/15.5ms、
+目录第一页 21.1/31.4ms、搜索 12.6/15.6ms、digest 148.7/162.5ms（**这一项 gzip 67.8ms 占大头**，
+SQL 80ms；加 v17 后应落到 110ms 量级）。
+
+### 这轮的测试
+
+- `server/sqliteStore.digestIndex.test.ts`（**新增，4 条**）：v17 索引列顺序、句子查询
+  `USING COVERING INDEX`、语言点段免回表、从 v16 升级到 v17 的迁移。
+- `server/sqliteStore.catalogIndex.test.ts`（5 → **6 条**）：三处断言从 `USING INDEX` 改成
+  **`USING COVERING INDEX`**（`USING INDEX` 正是 v15 的病），新增 v15→v16 迁移用例。
+- 两份都**只盯查询计划，不盯毫秒** —— 毫秒随机器/页缓存抖，计划不抖。
+
+### 刻意没做的
+
+- **选择器虚拟滚动**：`TODO.md` T1，触发条件「单次渲染 > 2,000 节点」。到时候用
+  `IntersectionObserver` 做**组级懒渲染**，**别引 `react-virtual`**（折叠/搜索/当前项高亮三套交互，
+  套库反而写更多适配），并注意 `revealCurrent()` 要改成「先跳组、再组内定位」。
+- **FTS5**：`TODO.md` T2，触发条件「> 2 万篇」或要做正文搜索。
+- **词条段那 46ms**：`TODO.md` T5。`lang_point_terms` 要按 `lang_point_id IN (3,293 个 id)` 取
+  14,407 行 —— **恰好是整张表**，seek 基本白做。试过五种方案（前缀范围扫 59ms / 临时表 JOIN
+  118ms / `group_concat` 46ms / 去掉 `ORDER BY` 16ms），唯一治本的「加 `article_id` 冗余列」
+  是 21.8ms，**只赚 12ms**，不划算。
+
+### 给下一个 agent 的两句话
+
+1. **看到「已有索引还慢」，第一件事是 `EXPLAIN QUERY PLAN` 看有没有 `COVERING`。**
+   这一轮两个病都是「索引在，但查询没能在索引里完成」—— 一次漏返回列，一次谓词列顺序反了。
+   都是 20–40 倍差距，都不改 SQL。
+2. **写性能断言别写 `USING INDEX`，要写 `USING COVERING INDEX`。** 前者会把回表状态也放过，
+   v15 就是这么混过去一整轮的。
+
 ## 2026-12-04（还债：分页之后的四处全量读取）
 
 > 给下一个接手的 agent：先读根目录 `AGENTS.md`（新增了「读写只碰需要的那一块」一节）、
-> `docs/ARCHITECTURE.md` **§三·十二**、`docs/PERF-NOTES.md §20–§23`。
+> `docs/ARCHITECTURE.md` **§三·十二**、`docs/PERF-NOTES.md §20–§25`。
 > 2026-12-03 那轮把目录/正文分层 + 按书分页做完了，但分页只治了「首屏和目录」——
 > 这一轮把剩下的四处「规模不随分页走」按顺序清掉了。
 
 ### 当前状态
 
 - 分支 `main`，HEAD 见 `git log -1`；本轮工作树见 `git status`。
-- 无 schema 变化；没有新增 HTML 入口 / 路由。
+- **schema 现在是 v17**（第一轮无变化；第二轮 v15、第三轮 v16 + v17，见上）。
 - 服务：5173 是常驻 prod；开发用 `dev.cmd` / `npm run dev:5174`。
   **5173 上若还是旧进程，`/api/store/books`、`/api/store/articles/digest` 会 404**，
   要用新接口得重启服务（`node server/stop.ts` → `node server/silent-start.ts`）。
@@ -53,18 +127,21 @@
 
 ### 仍然没做的
 
-> 2026-12-04 第二轮已处理掉原第 2 条（标题搜索没索引）：见 `docs/STORAGE.md` 的 **v15 覆盖索引**。
+> 2026-12-04 第二轮已处理掉原第 2 条（标题搜索没索引）：见 `docs/STORAGE.md` 的 **v15 / v16 索引**。
 > 剩下的四条**都写进 `TODO.md` 的「潜在技术债」**，每条带量级阈值 —— 没到阈值别提前优化。
 
 1. **文章选择器虚拟滚动**（`TODO.md` T1）：上限还是「一页 100 条 + 手动加载更多」。
    实测 1,033 篇不卡；单次渲染 **> 2,000 个节点** 再动。
-2. ~~**`title` 上没索引、没有 FTS5**~~ → **索引已做**（v15，搜索 90ms → 0.4ms）；
+2. ~~**`title` 上没索引、没有 FTS5**~~ → **索引已做**（v15 建、v16 补齐成覆盖，搜索 90ms → 0.3ms）；
    **FTS5 仍未做**（`TODO.md` T2）：`LIKE '%词%'` 的前缀通配符用不上 B 树，
    十万级 / 正文搜索要靠 FTS5，触发条件是 **> 2 万篇**。
 3. **启动对账仍延后**（`TODO.md` T3）：现在只有打开**导出面板**才触发
    `ensureSavedFull()` → `reconcile()`；纯阅读不导出的用户，离线改动可能迟迟不同步。
 4. **`HybridArticleRepo.list()` 仍是全量兜底路径**（`TODO.md` T4，老服务端 / 离线），
    这是有意保留的退路，不是漏改。
+5. **语言点投影的词条段 46ms 没优化**（`TODO.md` T5）：`lang_point_terms` 有 14,407 行、
+   取它就是全表扫，试过五种更差的方案，唯一治本的加冗余列只赚 12ms。整份投影 87.5ms 够用，
+   触发条件是词条 **> 5 万条** 或投影 **> 200ms**。
 
 ## 2026-12-04（第二轮：目录查询的覆盖索引）
 
@@ -100,27 +177,36 @@ CREATE INDEX IF NOT EXISTS idx_articles_catalog ON articles(
 
 效果（真实库 `data/xueba.db` 副本上跑 v15 迁移实测）：
 
-| 查询 | 迁移前 | 迁移后 |
-|---|---|---|
-| 目录第一页 | 92.1ms | **17.5ms** |
-| 目录第 2 页（keyset） | 91.7ms | **17.8ms** |
-| 标题搜索 `%econom%` | 90.2ms | **0.4ms** |
+| 查询 | 迁移前 | v15 | v16（覆盖，最终） |
+|---|---|---|---|
+| 目录第一页 | 92.1ms | **17.5ms** | **0.11ms** |
+| 目录第 2 页（keyset） | 91.7ms | **17.8ms** | **0.13ms** |
+| 标题搜索 `%econom%` | 90.2ms | **0.4ms** | **0.30ms** |
 
-迁移耗时 1.6s（99MB 库），库体积 94.4 → **94.5MB**（索引 0.13MB）。
+迁移耗时 1.6s（99MB 库），库体积 94.4 → **94.5MB**（索引 0.13 → 0.18MB）。
 
-**两条必须记住的约束**（已写进 `docs/STORAGE.md`）：
+**17.5ms 不是终点，v16 才是 —— 这是本轮最值钱的一课。** 上面那次「加索引后还有 17ms」
+其实是**回表**的价钱：v15 的索引带了 `book` / `source_key`，却漏了目录行**要返回的**
+`created_at` / `updated_at`，于是每命中一行都得回数据页取这两列。计划当时是
+`SCAN articles USING INDEX`（有索引、但没覆盖），不是 `USING COVERING INDEX`。
+v16 先 `DROP` 再重建同名索引补齐这两列，17.7ms → **0.11ms（160 倍）**，多花 0.05MB。
+
+**三条必须记住的约束**（已写进 `docs/STORAGE.md`）：
 1. 索引第一列是**表达式** `COALESCE(created_at, updated_at)`，必须与
    `server/articlePaging.ts` 的 `META_ORDER_KEY` **逐字一致**，否则 SQLite 认不出来、
    照样 temp b-tree 排序 —— 也就是说**以后改排序键，必须同时改索引**。
-2. 搜索仍是 `title LIKE '%词%'`，**前缀通配符用不上 B 树**。它快是因为只扫 0.13MB
+2. **索引必须把 SELECT 要返回的列全带上**。少一列就整体作废，从 `COVERING` 退回回表 ——
+   「差不多」在这里不存在。v15 漏两列 = 慢 160 倍。
+3. 搜索仍是 `title LIKE '%词%'`，**前缀通配符用不上 B 树**。它快是因为只扫 0.18MB
    索引页而不是 25MB 数据页，**不等于有了全文索引**。十万级 / 正文搜索仍要 FTS5。
 
-**回归测试盯查询计划，不盯毫秒**：`server/sqliteStore.catalogIndex.test.ts`（5 条）断言
-计划里出现 `USING INDEX idx_articles_catalog` 且**没有** `TEMP B-TREE`。
-毫秒数随机器/缓存波动，计划不会 —— 这比「跑够快就绿」可靠得多。
+**回归测试盯查询计划，不盯毫秒**：`server/sqliteStore.catalogIndex.test.ts`（6 条）断言
+计划里出现 **`USING COVERING INDEX idx_articles_catalog`** 且**没有** `TEMP B-TREE`。
+注意断言里必须有 `COVERING` —— 只写 `USING INDEX` 的话，v15 那种回表状态也会通过
+（我们就是这么放过它一整轮的）。毫秒数随机器/缓存波动，计划不会。
 
 **遗留的债**：`TODO.md` 新开了「潜在技术债」一节（T1 虚拟滚动 / T2 FTS5 / T3 启动对账 /
-T4 全量兜底），每条都写了**量级阈值**和「到时候怎么改」。没到阈值就别提前优化。
+T4 全量兜底 / T5 词条段 46ms），每条都写了**量级阈值**和「到时候怎么改」。没到阈值就别提前优化。
 
 ## 2026-12-03（文章库扩容 / 首屏性能）
 

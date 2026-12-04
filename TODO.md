@@ -23,7 +23,7 @@
 ### T2. 标题搜索是 `LIKE '%词%'`，十万级要靠 FTS5
 
 - **现状**：`title LIKE ? ESCAPE '\'`，前缀通配符用不上 B 树。1,033 篇上已经够快
-  （v15 覆盖索引建好后 **0.4ms**，见 `docs/STORAGE.md`），因为只扫 0.13MB 索引页。
+  （v16 覆盖索引建好后 **0.30ms**，见 `docs/STORAGE.md`），因为只扫 0.18MB 索引页。
 - **触发条件**：文章数 **> 2 万** 且搜索仍要 `< 50ms`；或者要做**正文**搜索
   （`article_sentences.text`，52,385 句 / 5.5MB，这个 `LIKE` 一定撑不住）。
 - **到时候怎么改**：`words` / `article_sentences` 上建 FTS5 虚表 + 触发器同步
@@ -32,6 +32,20 @@
   可接受（搜索框本来就短），别为这个引入 jieba 之类的大依赖。
 - **注意**：FTS5 是**可选模块**，Node 内置的 `node:sqlite` 要确认编进去了；
   没有的话 `CREATE VIRTUAL TABLE ... USING fts5` 会直接报错，得留降级到 `LIKE` 的路。
+
+### T5. 语言点投影的词条段（46ms → 21.8ms，不划算）
+
+- **现状**：`GET /articles/digest` 现在 **87.5ms**（1,033 篇 / 63 篇有语言点）。
+  其中 **46.5ms** 花在取 `lang_point_terms`：`lang_point_id IN (3,293 个 id)` 返回
+  14,407 行 —— **恰好是整张表**，也就是说这 3,293 次索引 seek 基本白做。
+- **触发条件**：词条总量 **> 5 万条**，或投影耗时 **> 200ms**（用户能感觉到日志打开变慢）。
+- **已验证的更差方案**（别重复试）：按 `article_id` 前缀范围扫 59ms（优化器放弃索引退成
+  `SCAN`）、临时表 JOIN 118ms、`group_concat` 按 `(lp, kind)` 预聚合 46ms（行数减半但没省时间）、
+  去掉 `ORDER BY` 全表扫 16ms（但顺序不保证，JS 侧还得重排）。
+- **唯一治本方案**：给 `lang_point_terms` 加 `article_id` 冗余列 + `(article_id, kind, ordinal)` 索引，
+  实测 **21.8ms**。代价：回填 54ms、索引 +1.8MB，并且要同步改
+  `server/sqliteProjection.ts` 的写入、`src/core/articleDigest.ts` 的离线兜底。
+  **只赚 12ms，所以现在不做。**
 
 ### T3. 启动对账延后（收窄 `ensureSavedFull()` 的副作用）
 

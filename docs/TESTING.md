@@ -971,5 +971,26 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     - 表达式索引（如 `COALESCE(created_at, updated_at)`）**必须逐字复刻** ORDER BY 的写法，
       差一个空格都认不出；**改排序键 = 必须同步改索引**；
     - **性能断言盯查询计划，不盯毫秒**：毫秒随机器/页缓存抖动，计划稳（见
-      `server/sqliteStore.catalogIndex.test.ts` —— 断言出现 `USING INDEX xxx` 且没有 `TEMP B-TREE`）。
+      `server/sqliteStore.catalogIndex.test.ts` —— 断言出现 `USING COVERING INDEX xxx` 且没有 `TEMP B-TREE`）。
+
+85. **「已有索引还慢」= 索引没覆盖，或谓词列顺序反了**（2026-12-04，同一轮连撞两次）。
+    v15 给目录建了索引，翻页仍要 17.7ms；v17 之前日志打开 120ms 里 40ms 卡在句子查询。
+    两次都不是「缺索引」，而是**索引在、但查询没法只在索引里完成**：
+
+    - **漏返回列**：v15 的 `idx_articles_catalog` 带了 `book` / `source_key`，却漏了目录行
+      **要返回的** `created_at` / `updated_at` → 每行回表取 → 计划是 `USING INDEX` 不是
+      `USING COVERING INDEX`。补齐后 17.7ms → **0.11ms**（160 倍）。
+    - **谓词列顺序反了**：`EXISTS (SELECT 1 FROM lang_points lp WHERE lp.article_id = s.article_id
+      AND lp.sentence_id = s.id)` 只有两个**单列**索引时，SQLite 只能挑一个用，回来还得核对另一列。
+      复合索引必须把外层过滤条件那列（`article_id`）放首列，`(sentence_id, article_id)` 等于没建。
+
+    规矩：
+    - 看到「慢」，先 `EXPLAIN QUERY PLAN`；**看有没有 `COVERING` 这个词**，不要只看到索引名就收工；
+    - 建复合索引时，列顺序 =
+      **① 等值过滤的列（外层 `IN` / `=` 用的）→ ② `EXISTS`/`JOIN` 的关联列 → ③ 排序/范围列 →
+      ④ `SELECT` 里还要返回的列**（④ 是给覆盖用的，别嫌长得丑）；
+    - **断言里必须写 `COVERING`**：只断言 `USING INDEX idx_name` 会把回表状态也放过 ——
+      v15 就是这么混过去的；
+    - 同名索引改列**必须 `DROP` 再 `CREATE`**：`CREATE INDEX` 遇到同名会静默跳过，不会改列，
+      所以老库永远拿不到新列，只能新开一个版本（v16）。
 
