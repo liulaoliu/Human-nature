@@ -6,7 +6,10 @@ import {
   decodeMetaCursor,
   encodeMetaCursor,
   filterMetaByBook,
+  filterMetaByQuery,
   META_PAGE_LIMIT_MAX,
+  META_QUERY_MAX,
+  normalizeQuery,
   pageMeta,
   summarizeBooks,
 } from './articleMetaPaging'
@@ -82,6 +85,32 @@ describe('filterMetaByBook：book 三态', () => {
   it('空串书名 / 纯空白书名都算没归书（和服务端 TRIM 口径一致）', () => {
     const rows = [meta('a', { book: '' }), meta('b', { book: '   ' }), meta('c', { book: 'Real' })]
     expect(filterMetaByBook(rows, '').map((m) => m.id)).toEqual(['a', 'b'])
+  })
+})
+
+describe('filterMetaByQuery：标题搜索', () => {
+  const rows = [
+    meta('a', { title: 'The green boom' }),
+    meta('b', { title: 'Interest rates' }),
+    meta('c', { title: 'Green energy' }),
+    meta('d', { title: '中文标题' }),
+  ]
+
+  it('不区分大小写；空 / 缺省 = 全留', () => {
+    expect(filterMetaByQuery(rows, '').map((m) => m.id)).toEqual(['a', 'b', 'c', 'd'])
+    expect(filterMetaByQuery(rows, undefined).map((m) => m.id)).toEqual(['a', 'b', 'c', 'd'])
+    expect(filterMetaByQuery(rows, '   ').map((m) => m.id)).toEqual(['a', 'b', 'c', 'd'])
+    expect(filterMetaByQuery(rows, 'GREEN').map((m) => m.id)).toEqual(['a', 'c'])
+  })
+
+  it('中文按子串匹配；搜不到返回空', () => {
+    expect(filterMetaByQuery(rows, '标题').map((m) => m.id)).toEqual(['d'])
+    expect(filterMetaByQuery(rows, 'nothing')).toEqual([])
+  })
+
+  it('normalizeQuery 去空白并截断（与服务端 parseQuery 同口径）', () => {
+    expect(normalizeQuery('  green  ')).toBe('green')
+    expect(normalizeQuery('x'.repeat(500))).toHaveLength(META_QUERY_MAX)
   })
 })
 
@@ -169,5 +198,16 @@ describe('pageMeta：游标分页', () => {
 
   it('空库返回空页', () => {
     expect(pageMeta([], { limit: 10 })).toEqual({ articles: [], hasMore: false, nextCursor: null })
+  })
+
+  it('带搜索词翻页：只在这一批里翻，不漏不重', () => {
+    const rows = [
+      meta('t1', { createdAt: '2026-09-01T00:00:00.000Z', title: 'Tech 1' }),
+      meta('t2', { createdAt: '2026-09-02T00:00:00.000Z', title: 'Tech 2' }),
+      meta('t3', { createdAt: '2026-09-03T00:00:00.000Z', title: 'Tech 3' }),
+      meta('o1', { createdAt: '2026-09-04T00:00:00.000Z', title: 'Sport' }),
+    ]
+    expect(allMetaPages(rows, { limit: 2, q: 'tech' }).map((m) => m.id)).toEqual(['t1', 't2', 't3'])
+    expect(pageMeta(rows, { limit: 2, q: 'tech' })).toMatchObject({ hasMore: true })
   })
 })

@@ -23,6 +23,9 @@ export interface ReaderToolbarHostProps {
   savedHasMore: boolean
   savedLoadingMore: boolean
   onLoadMoreSaved: () => void
+  /** 选择器搜索（受控）：搜索在服务端做，见 `useArticleBootstrap`。 */
+  savedQuery: string
+  onSavedQueryChange: (value: string) => void
   /** 文章标识 → 第一次读完的日期键。 */
   readDays: Record<string, string>
   currentValue: string
@@ -131,6 +134,8 @@ export default function ReaderToolbarHost({
   savedHasMore,
   savedLoadingMore,
   onLoadMoreSaved,
+  savedQuery,
+  onSavedQueryChange,
   readDays,
   currentValue,
   doc,
@@ -176,6 +181,8 @@ export default function ReaderToolbarHost({
       savedHasMore={savedHasMore}
       savedLoadingMore={savedLoadingMore}
       onLoadMoreSaved={onLoadMoreSaved}
+      savedQuery={savedQuery}
+      onSavedQueryChange={onSavedQueryChange}
       shownKeys={docApi.shownKeys}
       readDays={readDays}
       currentValue={currentValue}

@@ -34,6 +34,9 @@ export interface ReaderToolbarProps {
   savedHasMore: boolean
   savedLoadingMore: boolean
   onLoadMoreSaved: () => void
+  /** 选择器搜索（受控）：目录分页后必须在服务端搜，本地只有当前几页。 */
+  savedQuery: string
+  onSavedQueryChange: (value: string) => void
   shownKeys: string[]
   /** 文章标识 → 第一次读完的日期键（选择器里标「✓ 已读」并可只看未读） */
   readDays?: Record<string, string>
@@ -139,6 +142,8 @@ export default function ReaderToolbar({
   savedHasMore,
   savedLoadingMore,
   onLoadMoreSaved,
+  savedQuery,
+  onSavedQueryChange,
   shownKeys,
   readDays,
   currentValue,
@@ -281,6 +286,8 @@ export default function ReaderToolbar({
             hasMore={savedHasMore}
             loadingMore={savedLoadingMore}
             onLoadMore={onLoadMoreSaved}
+            query={savedQuery}
+            onQueryChange={onSavedQueryChange}
           />
         )}
         {hasDoc && !editing && (

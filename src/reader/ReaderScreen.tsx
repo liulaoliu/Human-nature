@@ -80,6 +80,14 @@ export interface ReaderScreenProps {
     hasMore: boolean
     loading: boolean
     onLoadMore: () => void
+    /**
+     * 选择器搜索框的值（受控）。
+     *
+     * 搜索必须在服务端做：目录分页后客户端只有当前几页，
+     * 本地过滤会把「明明存在的标题」判成搜不到。
+     */
+    query: string
+    onQueryChange: (value: string) => void
   }
   library: VocabLibrary
   articleIdentity: string

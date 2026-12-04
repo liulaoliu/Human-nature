@@ -53,6 +53,8 @@ function props(over: Partial<ReaderToolbarProps> = {}): ReaderToolbarProps {
     savedHasMore: false,
     savedLoadingMore: false,
     onLoadMoreSaved: noop,
+    savedQuery: '',
+    onSavedQueryChange: noop,
     shownKeys: [],
     currentValue: '',
     onPickArticle: noop,

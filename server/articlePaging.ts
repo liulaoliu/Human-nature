@@ -121,3 +121,26 @@ export function parseBook(raw: string | null | undefined): string | undefined {
   if (raw === null || raw === undefined) return undefined
   return raw
 }
+
+/**
+ * `?q=` → 标题搜索词。
+ *
+ * 空串 / 缺省都算「不搜」。超长截断：这是**标题**搜索，不是正文检索
+ * （正文检索要 FTS5，见 HANDOFF 的待办），一句 500 字的粘贴不该拿去扫全表。
+ */
+export const META_QUERY_MAX = 80
+
+export function parseQuery(raw: string | null | undefined): string {
+  if (raw == null) return ''
+  return raw.trim().slice(0, META_QUERY_MAX)
+}
+
+/**
+ * 搜索词 → `LIKE` 模式（配合 `ESCAPE '\'`）。
+ *
+ * 用户在标题里搜 `100%` 或 `a_b` 时，`%` 和 `_` 必须当普通字符，否则会变成通配符、
+ * 搜出不相干的一大堆。反斜杠本身也要先转义，否则 `\%` 会被解析成「字面百分号」。
+ */
+export function likePattern(q: string): string {
+  return `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+}

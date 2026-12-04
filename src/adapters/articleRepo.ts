@@ -327,6 +327,7 @@ export class HybridArticleRepo implements ArticleRepoPort {
         const qs = new URLSearchParams()
         // 三态：不传 = 全部；`book=`（空串）必须**照样发出去**，那才是「单篇」。
         if (query.book !== undefined) qs.set('book', query.book)
+        if (query.q) qs.set('q', query.q)
         if (query.cursor) qs.set('cursor', query.cursor)
         qs.set('limit', String(query.limit))
         const r = await storeRequest<ArticleMetaPage>(`/articles/meta?${qs.toString()}`)

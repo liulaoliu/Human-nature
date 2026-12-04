@@ -83,6 +83,7 @@ export default function ReaderApp() {
   // 启动加载：书目录 + 当前书第一页目录 + 内置文章目录（IO 收口在 useArticleBootstrap）
   const {
     book, bookError, books, savedBook, setSavedBook, savedHasMore, savedLoadingMore, loadMoreSaved,
+    savedQuery, setSavedQuery,
     saved, setSaved, savedLoaded, articles, ensureSavedFull, loadSavedById,
   } = useArticleBootstrap(flash)
 
@@ -741,7 +742,10 @@ export default function ReaderApp() {
     articleRouting,
     saved,
     book,
-    ...savedCatalogModel({ books, savedBook, setSavedBook, savedHasMore, savedLoadingMore, loadMoreSaved }),
+    ...savedCatalogModel({
+      books, savedBook, setSavedBook, savedHasMore, savedLoadingMore, loadMoreSaved,
+      savedQuery, setSavedQuery,
+    }),
     bookError,
     library,
     articleIdentity,

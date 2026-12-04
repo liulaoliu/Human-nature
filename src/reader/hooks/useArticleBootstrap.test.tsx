@@ -251,4 +251,67 @@ describe('useArticleBootstrap', () => {
     await waitFor(() => expect(result.current.bookError).toBe(true))
     expect(result.current.book).toBeNull()
   })
+
+  it('搜索词去抖后才请求服务端，并把 q 带上', async () => {
+    mocks.listMetaPage.mockResolvedValue({ articles: [meta('a1', 'A')], nextCursor: null, hasMore: false })
+    mockBookFetch()
+
+    const { result } = renderHook(() => useArticleBootstrap())
+    await waitFor(() => expect(result.current.savedLoaded).toBe(true))
+    mocks.listMetaPage.mockClear()
+
+    // 连着敲三个字母：只该发一次请求（等 250ms 停了再发）。
+    act(() => {
+      result.current.setSavedQuery('g')
+      result.current.setSavedQuery('gr')
+      result.current.setSavedQuery('gre')
+    })
+    expect(result.current.savedQuery).toBe('gre')
+    await waitFor(() => expect(mocks.listMetaPage).toHaveBeenCalledWith({ book: undefined, cursor: null, limit: 100, q: 'gre' }))
+    expect(mocks.listMetaPage).toHaveBeenCalledTimes(1)
+  })
+
+  it('搜索与不搜各用一份游标，不会互相翻页', async () => {
+    mocks.listMetaPage.mockResolvedValue({ articles: [meta('a1', 'A')], nextCursor: 'c2', hasMore: true })
+    mockBookFetch()
+
+    const { result } = renderHook(() => useArticleBootstrap())
+    await waitFor(() => expect(result.current.savedLoaded).toBe(true))
+
+    await act(async () => {
+      result.current.setSavedQuery('green')
+    })
+    await waitFor(() => expect(mocks.listMetaPage).toHaveBeenCalledWith({ book: undefined, cursor: null, limit: 100, q: 'green' }))
+
+    // 搜索态下点「加载更多」必须用搜索自己的游标（c2），而不是「全部」那份。
+    await act(async () => {
+      result.current.loadMoreSaved()
+    })
+    await waitFor(() =>
+      expect(mocks.listMetaPage).toHaveBeenLastCalledWith({ book: undefined, cursor: 'c2', limit: 100, q: 'green' }),
+    )
+  })
+
+  it('清空搜索立刻回到「不搜」那份目录，不用等去抖', async () => {
+    mocks.listMetaPage.mockResolvedValue({ articles: [meta('a1', 'A')], nextCursor: null, hasMore: false })
+    mockBookFetch()
+
+    const { result } = renderHook(() => useArticleBootstrap())
+    await waitFor(() => expect(result.current.savedLoaded).toBe(true))
+
+    await act(async () => {
+      result.current.setSavedQuery('green')
+    })
+    await waitFor(() => expect(mocks.listMetaPage).toHaveBeenCalledWith({ book: undefined, cursor: null, limit: 100, q: 'green' }))
+
+    const before = mocks.listMetaPage.mock.calls.length
+    act(() => {
+      result.current.setSavedQuery('')
+    })
+    // 清空是立即生效的：`savedQuery` 当场变空（输入框不留字），
+    // 且「不搜」那份第一页已经缓存过，不需要再请求一次。
+    expect(result.current.savedQuery).toBe('')
+    await act(async () => {})
+    expect(mocks.listMetaPage.mock.calls.length).toBe(before)
+  })
 })

@@ -110,6 +110,8 @@ export default function ReaderToolbarZone(props: ReaderScreenProps) {
       savedHasMore={props.savedPaging.hasMore}
       savedLoadingMore={props.savedPaging.loading}
       onLoadMoreSaved={props.savedPaging.onLoadMore}
+      savedQuery={props.savedPaging.query}
+      onSavedQueryChange={props.savedPaging.onQueryChange}
       readDays={readDays}
       currentValue={currentValue}
       doc={doc}

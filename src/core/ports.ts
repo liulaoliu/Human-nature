@@ -76,11 +76,14 @@ export interface BookSummary {
  * 目录分页的参数。`book` 三态：
  *   · 不传 → 所有书；· `''` → 没归到书的（「单篇」）；· 有值 → 那一本。
  * `cursor` 是上一页返回的 `nextCursor`（`null` / 不传 = 第一页）。
+ * `q` 是标题搜索词（空 / 不传 = 不搜）。**搜索也在服务端做**：
+ * 只加载了几页的时候，在客户端过滤等于「只在已加载的几十篇里搜」。
  */
 export interface ArticleMetaQuery {
   book?: string
   cursor?: string | null
   limit: number
+  q?: string
 }
 
 export interface ArticleRepoPort {

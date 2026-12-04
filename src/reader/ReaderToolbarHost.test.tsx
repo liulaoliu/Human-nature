@@ -43,6 +43,8 @@ function makeProps(over: Partial<ReaderToolbarHostProps> = {}): ReaderToolbarHos
     savedHasMore: false,
     savedLoadingMore: false,
     onLoadMoreSaved: fn(),
+    savedQuery: '',
+    onSavedQueryChange: fn(),
     readDays: { a: '2026-10-20' },
     currentValue: 'b:a',
     doc: { sentences: [{ id: 's1', text: 'Hello world.' }] },

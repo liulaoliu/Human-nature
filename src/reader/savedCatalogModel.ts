@@ -19,6 +19,9 @@ export interface SavedCatalogSource {
   savedHasMore: boolean
   savedLoadingMore: boolean
   loadMoreSaved: () => void
+  /** 选择器搜索框的值（受控；搜索本身走服务端 `?q=`，见 `useArticleBootstrap`）。 */
+  savedQuery: string
+  setSavedQuery: (value: string) => void
 }
 
 export interface SavedCatalogModel {
@@ -35,6 +38,8 @@ export function savedCatalogModel(source: SavedCatalogSource): SavedCatalogModel
       hasMore: source.savedHasMore,
       loading: source.savedLoadingMore,
       onLoadMore: source.loadMoreSaved,
+      query: source.savedQuery,
+      onQueryChange: source.setSavedQuery,
     },
   }
 }
