@@ -164,8 +164,12 @@
 4. **启动对账延后。**
    离线新建 / 待上传的文章，要等 `ensureSavedFull()` 被面板或导出触发时才 `reconcile()`。
    如果用户一直只阅读、不打开这些面板，离线改动可能迟迟不同步。
-5. **保存 / 导入后仍会 `repo.list()` 拉全量。**
-   `useArticleSave` / `useArticleImport` 里还有整库刷新；下一轮可以改成只更新当前文章的元数据与正文缓存。
+5. **~~保存 / 导入后仍会 `repo.list()` 拉全量。~~ 已做（2026-12-04）。**
+   单篇写路径（`useArticleSave` 的存 / 删 / 改名，`useArticleImport` 的新建 / 多文件 / EPUB）
+   改成 `setSaved((prev) => applySavedPatch(prev, { upsert / remove }))`，
+   只把动过的那几条并进目录，不再回读整库。口径收在 `src/core/savedList.ts`（见 ARCHITECTURE）。
+   **例外（有意保留）**：`backupIO` 的覆盖导入 / 合并导入是整库级操作、且会跨页跨书，
+   仍用全量刷新；那两处别改。
 6. **元数据占位没有 `origin`。**
    文章选择器里的来源小标签要等 `loadSavedById` 拉到全文后才出现；不影响打开文章。
 
@@ -208,7 +212,9 @@
 5. **接着做**：文章选择器虚拟滚动 / 服务端标题搜索（1,033 篇现在还行，上万条会卡渲染）。
 6. **接着做**：日志 / 打印 / 全库浏览 / 导出 / 跨文章语言点自动补全仍 `ensureSavedFull()` 拉全量正文。
    这是当前最大的一处「规模不随分页走」的债。
-7. **接着做**：`useArticleSave` / `useArticleImport` / `backupIO` 保存或导入后仍 `repo.list()` 拉全量。
+7. ~~**接着做**：`useArticleSave` / `useArticleImport` / `backupIO` 保存或导入后仍 `repo.list()` 拉全量。~~
+   **已做**（2026-12-04，`src/core/savedList.ts` + `applySavedPatch`）：单篇存/删/改名与新建/多文件/EPUB 导入
+   都只把动过的那几条并进目录；`backupIO` 的覆盖/合并导入是有意保留的全量刷新。
 8. **可选**：给 `words` / `article_sentences` 上 SQLite FTS5 做正文搜索。
 9. 每完成一个主题单独 commit，提交前跑门禁。
 

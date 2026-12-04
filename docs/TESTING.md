@@ -277,6 +277,15 @@
    ② append-only 表必须有唯一约束，否则 `OR IGNORE` 不起作用；
    ③ 整库级的活（`quick_check` / `VACUUM` / 每日备份）**不许在请求路径同步跑**（node:sqlite 是同步 API），
    一律走 `server/sqliteMaintenance.ts` 的 worker；首个请求只做必须同步的 schema 迁移。
+43. **「写完回读整库」是看不见的性能坑**（2026-12-04）。保存 / 删除 / 改名 / 导入之后都写
+   `setSaved((await repo.list()) ?? [])`，1,033 篇时每存一次就把整库过一遍，界面像卡住。
+   规矩：单篇写路径一律 `setSaved((prev) => applySavedPatch(prev, { upsert: [a] }))`（`src/core/savedList.ts`），
+   只有**整库级**操作（备份覆盖/合并导入）才允许全量刷新。另外改这块有两个容易写错的口径：
+   ① `orderSavedArticles` 必须与 `repo.list()` 同序（`updatedAt` 倒序 → title → id），
+   **不是** `articleOrder` 的「组名字母序、单篇最后、组内 createdAt 旧→新」（那是阅读顺序）；
+   ② 新文章的 `createdAt` 要在 `save()` **之前**定，老数据缺它就留空让仓储沿用库里的 `created_at`，
+   别拿 `new Date()` 盖掉建立时间。改动后至少跑 `useReaderDoc.test.tsx` / `useArticleImport.test.tsx` /
+   `exportApi.test.ts` / `savedList.test.ts`，其中前两个各有一条断言「`repo.list` 没被调用」。
 
 ## 四、人工用例（自动化覆盖不到的，登记在此）
 

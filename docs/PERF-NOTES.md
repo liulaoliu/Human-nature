@@ -324,6 +324,30 @@
 
 ---
 
+## 21. 写一篇不再回读整库（2026-12-04）
+
+- **背景**：上一节把「读」改成了分页，但「写」没改 —— 存一篇文章、删一篇文章、改个标题、
+  新建/导入几篇，收尾都是 `(await repo.list()) ?? []` 拉全量再 `setSaved(list)`。
+  1,033 篇时这等于每次保存都把整库正文再过一遍；文章越多越像卡住。
+- **修法**：
+  1. `src/core/savedList.ts`：`applySavedPatch(list, { upsert?, remove? })` 只并动过的那几条，
+     顺序仍由 `orderSavedArticles` 统一（`updatedAt` 倒序 → title → id，**与 `repo.list()` 同序**）。
+  2. `setSaved` 放宽成 `SavedListUpdate`（数组或 updater），单篇写路径一律
+     `setSaved((prev) => applySavedPatch(prev, { upsert: [article] }))`。
+  3. `useArticleImport` 三个导入路径把刚 `save()` 过的 article 收集成数组，一次 patch 进去。
+- **关键选择**：
+  - **排序口径要对着 `repo.list()` 抄，不是对着 `articleOrder`**：目录阅读顺序是
+    「组名字母序、单篇最后、组内 createdAt 旧→新」，那是读的顺序；`saved` 这份 state 是
+    「已保存清单」，沿用仓储的 `updatedAt` 倒序，否则保存一篇文章会被挪到列表另一个位置。
+  - **新文章的建立时间在写之前就定下来**：`createdAt = createdAtRef.current ?? (savedId ? undefined : now)`。
+    老数据缺 `createdAt` 时留空，让仓储/服务端沿用库里已有的 `created_at`，别拿「现在」盖掉。
+  - **`backupIO` 的覆盖/合并导入保持全量刷新**：那是整库级、会跨页跨书的操作，
+    局部 patch 反而会漏（导入的文章可能落在别的书、别的页）。
+- **教训**：**读写要一起改**。只把读改成分页，写还在回读整库，规模一上来照样卡；
+  而且「写完整库刷新」比「读一次」更隐蔽——它藏在保存成功的回调里，没人觉得那是性能问题。
+
+---
+
 ## 一句话总结
 
 > **交互热路径上，绝不允许出现随「词库规模 × 文档规模」增长的计算；派生计算要分层（随文档变 / 随词库变），大集合先索引成 `Set`/`Map`；重资产走静态服务，不进 bundle。**
