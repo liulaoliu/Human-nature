@@ -15,7 +15,8 @@
 | `title` 没索引（第二轮已建 v15） | 建了，但**漏了要返回的 `created_at` / `updated_at`** → 每行回表，17.7ms 而不是 0.11ms |
 | 「17ms 已经是索引的极限」 | 不是。补成覆盖索引后 **0.11ms（160 倍）**，只多 0.05MB |
 | 选择器要虚拟滚动 | 1,033 篇实测不卡（首屏只加载当前这本 66 篇）。**没到阈值，记进 `TODO.md` T1** |
-| 日志打开 120ms 是传输问题 | 不是。响应体 1.6MB / gzip 快，**80ms 是 SQL**，其中 40ms 在句子查询 |
+| 日志打开 120ms 是传输问题 | 不是。响应体 **2.1MB**，gzip 之后才 642KB；**80ms 是 SQL + 映射** |
+| 投影只有 0.44MB | **错，实测 2.1MB**。只算了「有 `at` 的文本」，漏了整句 text、全部 14,407 条词条、JSON 开销 |
 
 ### schema v15 → v17
 
@@ -35,19 +36,37 @@
 | 目录第 2 页（keyset） | 91.7ms | 17.8ms | **0.13ms** |
 | 标题搜索 `%econom%` | 90.2ms | 0.4ms | **0.30ms** |
 | 语言点投影的句子查询 | 38.5ms | 38.5ms | **14.4ms** |
-| 整份语言点投影（`/articles/digest`） | — | 120.6ms | **87.5ms** |
+| 语言点投影（SQL + 映射） | — | 120.6ms | **81.2ms** |
 
 迁移 130ms，索引合计 8,756KB → 9,988KB（+1.2MB），库 94.5MB。
-迁移已在用户库上跑过（重启 5173 时自动执行，备份 `data/backups/xueba-v15-*.db`）。
+迁移已在用户库上跑过（重启 5173 时自动执行，备份 `data/backups/xueba-v15-*.db`），
+重启后 `PRAGMA user_version = 17`、两条索引都在、句子查询计划已变成
+`SEARCH lp EXISTS USING COVERING INDEX idx_lang_points_article_sentence (article_id=? AND sentence_id=?)`。
 
 ### 服务端接口实测（重启后，`/api/store/*`）
 
-`/health` 200、`/books` 200（14 本 / 1033 篇）、目录第一页 200（100 条 `hasMore=true`）、
-`"单篇"` 第 2 页正常收尾、搜索 `q=econom` 200（23 篇）、`/articles/digest?limit=200` 200（63 篇）。
-`limit=500` 翻 3 页去重 **1,033 篇，不漏不重**。
-稳态耗时（含 JSON + gzip + 传输，min/中位）：health 1.5/9.4ms、books 1.8/15.5ms、
-目录第一页 21.1/31.4ms、搜索 12.6/15.6ms、digest 148.7/162.5ms（**这一项 gzip 67.8ms 占大头**，
-SQL 80ms；加 v17 后应落到 110ms 量级）。
+`/health` 200（`version: 17`）、`/books` 200（14 本 / 1033 篇）、目录第一页 200（100 条
+`hasMore=true`）、`"单篇"` 第 2 页正常收尾、搜索 `q=econom` 200（23 篇）、
+`/articles/digest?limit=200` 200（63 篇）。`limit=500` 翻 3 页去重 **1,033 篇，不漏不重**。
+
+稳态耗时（含 JSON + gzip + 传输，连打 6–8 次取 min / 中位）：
+
+| 接口 | min | 中位 | 响应体 |
+|---|---|---|---|
+| `/health` | 3.6ms | 15.2ms | 极小 |
+| `/books` | 4.3ms | 15.3ms | 1KB |
+| `/articles/meta?limit=100` | 3.6ms | 14.4ms | 21KB |
+| `/articles/meta?q=econom` | 1.9ms | 12.9ms | 5KB |
+| `/articles/digest?limit=200` | 132ms | 137ms | 2159KB（gzip 642KB） |
+
+**digest 那 132ms 没降到「80ms 量级」，得说清楚**：v17 只治了句子段（38.5 → 14.4ms），
+剩下的账是 —— 篇目录 0.2ms + 句子 15.0ms + 语言点 8.6ms + **词条 32.5ms** + JSON 7.5ms
+≈ 64ms 的 SQL/序列化。直接调 `store.listArticleDigestPage()` 绕开 HTTP 实测 **81.2ms**
+（差的十几毫秒是行映射），再加 HTTP 与传输约 50ms 就是 132ms。
+另外**首次**请求还要叠一次 gzip 66ms（连打 8 次：180 → 144 → 138 → 143 → 133 → 121 → 146 → 131，
+缓存在工作，body 稳定 sha1 一致）。词条段那 32.5ms 是 `lang_point_terms` **整表**
+（14,407 行恰好等于全表），试过五种替代方案都更差或只赚 12ms —— 判断为**不做**，
+记进 `TODO.md` T5。
 
 ### 这轮的测试
 
@@ -97,7 +116,7 @@ SQL 80ms；加 v17 后应落到 110ms 量级）。
 |---|---|---|---|
 | 7 | 保存 / 导入后 `repo.list()` 回读整库 | `core/savedList.ts` 的 `applySavedPatch` + `SavedListUpdate`，单篇写只并那一条 | `a6e08a3` + `ab2f60a` |
 | 5a | 标题搜索留在客户端（分页后静默搜不到） | 搜索挪服务端 `?q=` + `likePattern` 转义；去抖 250ms；游标按「范围+搜索词」分开（`catalogKey`） | `42a0df8` + `bd7f0ff` |
-| 6 | 日志 / 打印 / 浏览 / 自动补全拉 23.9MB 整库正文 | 新增 `GET /articles/digest` 语言点投影（0.44MB）+ `useArticleProjection`；只剩导出拉全量 | 见下 |
+| 6 | 日志 / 打印 / 浏览 / 自动补全拉 23.7MB 整库正文 | 新增 `GET /articles/digest` 语言点投影（实测 2.1MB）+ `useArticleProjection`；只剩导出拉全量 | 见下 |
 
 ### 这轮新增的关键文件
 
@@ -366,8 +385,10 @@ T4 全量兜底 / T5 词条段 46ms），每条都写了**量级阈值**和「�
    现在只有「导出备份 / 导出文章包」还调 `ensureSavedFull()`（它本来就需要整份正文）。
    其他面板改吃两种瘦身投影：
    - `GET /articles/digest`（`server/articleDigest.ts` + `core/articleDigest.ts`）→ 只有
-     「带语言点的句子 + 语言点七字段」，实测 0.44MB（整库 payload 23.9MB）。日志、全库浏览、
-     跨文章语言点自动补全用它。
+     「带语言点的句子 + 语言点七字段」，**实测 2.1MB**（整库 payload 23.7MB，小 11.3 倍）。
+     日志、全库浏览、跨文章语言点自动补全用它。
+     ⚠️ 我一开始在文档里写的 0.44MB 是错的 —— 那个数只算了「有 `at` 的文本」，漏了整句 text、
+     全部 14,407 条词条和 JSON 结构开销；第三轮实测纠正（见 `docs/PERF-NOTES.md §23`）。
    - `GET /books` + 分页目录 → 打印索引 / 词库浏览只要 `id` + 标题 + 别名（222KB 明文），
      按篇归属在词库自带的 `articleEntries` 里，正文一条都不读。
    接线全在 `src/reader/hooks/useArticleProjection.ts`（`digest` / `catalog` / `fullEnabled`），
@@ -430,7 +451,7 @@ T4 全量兜底 / T5 词条段 46ms），每条都写了**量级阈值**和「�
    `catalogKey`）。**虚拟滚动仍未做**：选择器上限还是「一页 100 条 + 手动加载更多」，
    上千条命中时渲染会慢。`title` 上还没索引，十万级要靠 FTS5（见第 8 条）。
 6. ~~**接着做**：日志 / 打印 / 全库浏览 / 导出 / 跨文章语言点自动补全仍 `ensureSavedFull()` 拉全量正文。~~
-   **已做**（2026-12-04）：加了 `GET /articles/digest` 语言点投影（0.44MB，替代 23.9MB 整库）
+   **已做**（2026-12-04）：加了 `GET /articles/digest` 语言点投影（实测 2.1MB，替代 23.7MB 整库）
    与 `useArticleProjection`（`digest` / `catalog` / `fullEnabled` 三条开关）。
    现在只有导出备份 / 导出文章包还拉全量 —— 那是它本来就需要的东西。
    **设计规矩已落成三处**（别只当这次的修法看）：`docs/ARCHITECTURE.md` §三·十二、
