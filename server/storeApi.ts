@@ -253,7 +253,7 @@ export async function handleStoreApi(
 
     if (path === '/articles/digest' && method === 'GET') {
       // 语言点投影：日志 / 打印索引 / 跨文章自动补全要「扫全库」，但只要「哪句、原文、语言点」。
-      // 整份 payload 23.9MB（本机实测），这一份 0.44MB —— 别再为了日志把正文全拉一遍。
+      // 整份 payload 23.7MB（本机实测），这一份 2.1MB —— 别再为了日志把正文全拉一遍。
       // 必须在下面 `/articles/:id` 的 match 之前，否则 `digest` 会被当成文章 id。
       const limit = parseDigestLimit(url.searchParams.get('limit'))
       let cursor

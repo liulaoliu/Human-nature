@@ -10,7 +10,7 @@ import { parseDigestLimit, DIGEST_PAGE_LIMIT_DEFAULT, DIGEST_PAGE_LIMIT_MAX } fr
  * 语言点投影分页（`/articles/digest?cursor=&limit=`）的持久层测试。
  *
  * 这一层的存在理由：日志 / 打印索引 / 跨文章自动补全要「扫全库」，
- * 但只需要「哪句、原文、语言点」。整份 payload 本机 23.9MB，这份投影 0.44MB。
+ * 但只需要「哪句、原文、语言点」。整份 payload 本机 23.7MB，这份投影 2.1MB。
  *
  * 四条必须钉住：
  *   ① 只回**有语言点**的文章与句子（没语言点的挤进页里等于白翻）；

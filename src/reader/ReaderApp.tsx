@@ -106,7 +106,7 @@ export default function ReaderApp() {
   const { route, panels } = useReaderPanelRouting(currentSlug)
   /*
    * 只有「导出备份 / 导出文章包」要整份正文；日志、打印、全库浏览、跨文章语言点补全
-   * 改吃轻量投影（见 hooks/useArticleProjection），别再顺手拉 23.9MB 整库。
+   * 改吃轻量投影（见 hooks/useArticleProjection），别再顺手拉 23.7MB 整库。
    */
   const projection = useArticleProjection({
     articles, saved,

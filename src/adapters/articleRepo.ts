@@ -364,7 +364,7 @@ export class HybridArticleRepo implements ArticleRepoPort {
    * 在线：`GET /articles/digest?cursor=&limit=`（SQL 只查 `lang_points` + 带语言点的句子）。
    * 离线：读本地镜像全量后自己抽 —— 离线没有 SQL，只能这样；但抽出来的形状是同一个。
    *
-   * **注意**：这条路径不读 `/articles`（整份正文 23.9MB），日志/打印索引/自动补全都走它。
+   * **注意**：这条路径不读 `/articles`（整份正文 23.7MB），日志/打印索引/自动补全都走它。
    */
   async listDigestPage(query: ArticleDigestQuery): Promise<ArticleDigestPage> {
     if (await this.useSqlite()) {

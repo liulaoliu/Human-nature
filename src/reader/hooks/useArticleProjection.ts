@@ -12,8 +12,8 @@ export type AutofillArticle = { id: string; sentences: Pick<Sentence, 'id' | 'te
  * 「要扫全库、但其实只读一小块」的两种投影，打包成一个出口。
  *
  * 为什么单独有这一层：日志 / 打印索引 / 全库浏览 / 跨文章语言点自动补全以前都调
- * `ensureSavedFull()` 拉整份 payload（1,033 篇 23.9MB）。实测它们真正需要的：
- *   - 日志 / 自动补全：**带语言点的句子**（0.44MB）→ `digest`
+ * `ensureSavedFull()` 拉整份 payload（1,033 篇 23.7MB）。实测它们真正需要的：
+ *   - 日志 / 自动补全：**带语言点的句子**（2.1MB）→ `digest`
  *   - 打印索引 / 词库浏览：**id + 标题 + 别名**（222KB）→ `catalog`
  *
  * 三条约束（改动时别破坏）：
@@ -30,7 +30,7 @@ export interface UseArticleProjectionParams {
   catalogEnabled: boolean
   /**
    * 只有「导出备份 / 导出文章包」要**整份正文**（它要把每篇的 text/paragraphs/sentences
-   * 原样写进 JSON）。以前日志、打印、浏览也走这条，一开面板就拉 23.9MB —— 那是债 #6 的根。
+   * 原样写进 JSON）。以前日志、打印、浏览也走这条，一开面板就拉 23.7MB —— 那是债 #6 的根。
    */
   fullEnabled: boolean
   /** 拉整份正文（`useArticleBootstrap` 的 `ensureSavedFull`） */
@@ -59,7 +59,7 @@ export function useArticleProjection({
   const { rows: digest } = useArticleDigest({ articles, enabled: digestEnabled })
   const { metas: catalog } = useArticleCatalog({ articles, enabled: catalogEnabled })
 
-  // 整份正文只给导出用：其余面板都吃投影，别再顺手把 23.9MB 拉下来。
+  // 整份正文只给导出用：其余面板都吃投影，别再顺手把 23.7MB 拉下来。
   useEffect(() => {
     if (fullEnabled) onNeedFull?.()
   }, [fullEnabled, onNeedFull])

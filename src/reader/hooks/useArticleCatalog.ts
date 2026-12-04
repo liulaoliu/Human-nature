@@ -6,7 +6,7 @@ import { META_PAGE_LIMIT_MAX } from '../../core/articleMetaPaging'
  * 全部已保存文章的**轻量目录**（id / 标题 / 归属书 / sourceKey，**不含正文**）。
  *
  * 干什么用：打印面板「按文章」那一栏、词库浏览页要列出「都有哪些篇」，
- * 以前这两个面板一打开就 `ensureSavedFull()` 拉全量正文（23.9MB）—— 但它们
+ * 以前这两个面板一打开就 `ensureSavedFull()` 拉全量正文（23.7MB）—— 但它们
  * 只需要标题和 id：按篇条目在词库自带的 `articleEntries` 里，正文一条都不读。
  *
  * 为什么不用 `saved`：目录已经按书分页，`saved` 只有当前书的第一页，
