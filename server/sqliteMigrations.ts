@@ -11,6 +11,8 @@ import {
   SCHEMA_V13,
   SCHEMA_V14,
   SCHEMA_V15,
+  SCHEMA_V16,
+  SCHEMA_V17,
   SCHEMA_VERSION,
 } from './sqliteSchema.ts'
 import {
@@ -187,10 +189,22 @@ export function ensureSchema(db: DatabaseSync): number {
     version = 14
   }
   if (version < 15) {
-    // 目录分页 / 标题搜索的覆盖索引：不加的话 1,033 篇上每次翻页都要扫
-    // 25MB 的宽表（实测 90ms）。索引进 tx 一起提交，建好后再 CHECKPOINT 回收 WAL。
+    // 目录分页 / 标题搜索的第一版索引：不加的话 1,033 篇上每次翻页都要扫
+    // 25MB 的宽表（实测 90ms）。
     tx(db, () => { db.exec(SCHEMA_V15); db.exec('PRAGMA user_version = 15') })
     version = 15
+  }
+  if (version < 16) {
+    // v15 漏了 created_at / updated_at，目录行要返回它们 → 逐行回表 17.7ms。
+    // v16 重建同名索引补齐，变成不回表的覆盖索引（0.11ms）。
+    tx(db, () => { db.exec(SCHEMA_V16); db.exec('PRAGMA user_version = 16') })
+    version = 16
+  }
+  if (version < 17) {
+    // 语言点投影的句子查询：lang_points 上补 (article_id, sentence_id, ...) 复合索引，
+    // 让 `EXISTS (...)` 从回表变覆盖（投影 120.6 → 87.5ms）。
+    tx(db, () => { db.exec(SCHEMA_V17); db.exec('PRAGMA user_version = 17') })
+    version = 17
   }
   return version
 }

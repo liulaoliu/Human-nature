@@ -7,10 +7,11 @@
  * v5（学习记录快照）/ v6（文章上一版）已退役，只保留版本号；
  * v12 重新引入**节流版**学习记录快照（见 `SCHEMA_V12`）；v13 加奶牛工棚目标块进度；
  * v14 补答题事件去重索引（老库从没建过，导致每次整份同步都重复追加）；
- * v15 给目录分页 / 标题搜索建覆盖索引（见 `SCHEMA_V15`）。
+ * v15 给目录分页 / 标题搜索建索引；v16 把它补成真正的覆盖索引（v15 漏了建立/更新时间列）；
+ * v17 给语言点投影的句子查询建复合索引。
  */
 
-export const SCHEMA_VERSION = 15
+export const SCHEMA_VERSION = 17
 
 export const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS vocab (
@@ -528,33 +529,83 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_answer_events_key ON answer_events(
 `
 
 /**
- * v15：目录分页 / 标题搜索的覆盖索引。
+ * v15：目录分页 / 标题搜索的第一版索引（**不完整，被 v16 替换**）。
  *
  * 症状：目录翻页和标题搜索在 1,033 篇上都要 **90ms**（本该是零点几毫秒）。
  * 根因：`articles` 是一行装着整份 payload 的宽表（25MB / 6306 页）。目录查询要读
- * `title`、`book`、`source_key`、`created_at` 这些**不在你主键索引里**的列，
+ * `title`、`book`、`source_key`、`created_at` 这些**都不在主键索引里**的列，
  * SQLite 只能 `SCAN articles` —— 整表 6306 页全读，哪怕最后只返回 101 行。
  *
  * 实测（1,033 篇 / 94MB 库）：
-
- *   目录第一页        无索引 93.0ms → 有覆盖索引 17.3ms
- *   目录第 2 页(keyset) 无索引 91.3ms → 有覆盖索引 17.2ms
- *   标题搜索 %econom%   无索引 90.2ms → 有覆盖索引  0.3ms
- *   标题搜索 无命中      无索引 90.2ms → 有覆盖索引  0.2ms
- *   索引体积 0.13MB（相对 94MB 库可忽略）
+ *
+ *   目录第一页          无索引 93.0ms → 加本索引后 17.3ms
+ *   目录第 2 页(keyset) 无索引 91.3ms → 加本索引后 17.2ms
+ *   标题搜索 %econom%   无索引 90.2ms → 加本索引后  0.3ms
+ *   索引体积 0.13MB
+ *
+ * **本版漏了 `created_at` / `updated_at`**：目录行要返回这两列，不在索引里就得逐行回表，
+ * 所以目录翻页只到 17ms 而不是 0.1ms（计划是 `USING INDEX`，不是 `USING COVERING INDEX`）。
+ * 已经在 v15 上跑过的库由 v16 重建。
  *
  * 为什么是表达式索引：分页稳定排序用的是 `COALESCE(created_at, updated_at)` → title → id
  * （见 `server/articlePaging.ts` 的 `META_ORDER_KEY`），**表达式必须逐字一致**，
- * 否则 SQLite 认不出来、还是会 temp b-tree 排序。后面追加 `book` / `source_key`
- * 是因为目录行要返回它们，让整个查询「只用索引」覆盖掉（查询计划显示
- * `SCAN articles USING INDEX idx_articles_catalog`，不再回表）。
+ * 否则 SQLite 认不出来、还是会 temp b-tree 排序。
  *
- * 注意：搜索仍走 `title LIKE '%词%'`，**前缀通配符用不上 B 树**，这里快是因为
- * 只扫索引页（0.13MB）而不是数据页（25MB），不是索引直接等于了 LIKE。
- * 真要到十万级，仍要 FTS5（见 TODO.md 的潜在技术债）。
+ * 注意：搜索仍是 `title LIKE '%词%'`，**前缀通配符用不上 B 树**；这里快是因为只扫
+ * 0.13MB 索引页而不是 25MB 数据页，不是索引直接等于了 LIKE。十万级 / 正文搜索仍要 FTS5。
  */
 export const SCHEMA_V15 = `
 CREATE INDEX IF NOT EXISTS idx_articles_catalog ON articles(
   COALESCE(created_at, updated_at), title, id, book, source_key
+);
+`
+
+/**
+ * v16：把 v15 的索引补成**真正的覆盖索引**（`USING COVERING INDEX`，不回表）。
+ *
+ * v15 只带了 `book` / `source_key`，漏了目录行还要返回的 `created_at` / `updated_at`，
+ * 于是每行都得回表取 —— 计划是 `USING INDEX` 而非 `USING COVERING INDEX`，目录翻页卡在 17.7ms。
+ * 补齐后 0.11ms，索引 0.13MB → 0.18MB。
+ *
+ * 先 DROP 再建（不是 `IF NOT EXISTS` 新建）：同名索引已存在时 `CREATE` 不会改列，
+ * 必须显式重建。**少了 `created_at` / `updated_at` 中任何一列，都会悄悄退回回表** ——
+ * `server/sqliteStore.catalogIndex.test.ts` 断言计划里必须有 `COVERING`，盯的就是这个。
+ */
+export const SCHEMA_V16 = `
+DROP INDEX IF EXISTS idx_articles_catalog;
+CREATE INDEX idx_articles_catalog ON articles(
+  COALESCE(created_at, updated_at), title, id, book, source_key, created_at, updated_at
+);
+`
+
+/**
+ * v17：语言点投影（`GET /articles/digest`）的覆盖索引。
+ *
+ * 症状：1,033 篇 / 63 篇有语言点时，日志打开要 **120ms**（响应体 1.6MB，gzip 不是瓶颈）。
+ * 分段实测后 46ms 全花在**句子**那一段：
+ *
+ *   `SELECT ... FROM article_sentences s WHERE s.article_id IN (...)`
+ *     `AND EXISTS (SELECT 1 FROM lang_points lp WHERE lp.article_id = s.article_id AND lp.sentence_id = s.id)`
+ *
+ * 原来只有 `idx_lang_points_sentence(sentence_id)`，`EXISTS` 每次只能按 `sentence_id` 单向查、
+ * 还得再核对 `article_id`，计划是 `USING INDEX`（回表）。补一个
+ * `(article_id, sentence_id, ordinal, id, ...)` 的复合索引后计划变 `USING COVERING INDEX`，
+ * 这一段 46ms → 15ms，整份投影 **120.6 → 87.5ms**。
+ *
+ * 为什么把 `source` / `structure` / `grammar` / `at` 也带上：投影紧接着就要查这几个字段
+ * （同一批 article_id），带上它们后那一段也能免回表（11.6 → 9.9ms）。
+ *
+ * 代价：索引 1.15MB（全库 94.5 → 95.6MB），建索引 17ms。
+ *
+ * **剩余 34ms 在词条（`lang_point_terms`）那一段，本次没动**：实测 `IN (3293 个 id)` 要做
+ * 3293 次索引 seek，而结果恰好是整张表（14407/14407 行）。试过全表扫（26ms，无 ORDER BY 16ms）、
+ * 按 `article_id` 前缀范围扫（59ms，反而更慢 —— 优化器放弃索引改成 `SCAN`）、临时表 JOIN
+ * （118ms，更差）、`group_concat` 预聚合（46ms，没省）。**要根治得给 `lang_point_terms`
+ * 加 `article_id` 冗余列**（回填 54ms、索引 +1.8MB、21.8ms），收益只有 12ms，不划算，暂不做 ——
+ * 记在 `TODO.md` 里，等词条规模再涨一个量级再说。
+ */
+export const SCHEMA_V17 = `
+CREATE INDEX IF NOT EXISTS idx_lang_points_article_sentence ON lang_points(
+  article_id, sentence_id, ordinal, id, source, structure, grammar, at
 );
 `

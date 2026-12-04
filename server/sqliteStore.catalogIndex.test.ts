@@ -63,7 +63,7 @@ describe('v15：目录分页 / 标题搜索的覆盖索引', () => {
     db.close()
   })
 
-  it('目录第一页走覆盖索引，不再 temp b-tree 排序', () => {
+  it('目录第一页走**覆盖**索引（不回表），不再 temp b-tree 排序', () => {
     const db = freshDb()
     seed(db, 50)
     const p = plan(
@@ -71,7 +71,9 @@ describe('v15：目录分页 / 标题搜索的覆盖索引', () => {
       `SELECT id, title, book, source_key, created_at, updated_at FROM articles` +
         ` ORDER BY ${ORDER_KEY}, title, id LIMIT 101`,
     )
-    expect(p).toContain('idx_articles_catalog')
+    // COVERING 是关键：只说 `USING INDEX` 意味着还要逐行回表取 created_at/updated_at，
+    // v15 就是栽在这里（17.7ms 而不是 0.11ms）。
+    expect(p).toContain('USING COVERING INDEX idx_articles_catalog')
     expect(p).not.toContain('TEMP B-TREE')
     db.close()
   })
@@ -85,7 +87,7 @@ describe('v15：目录分页 / 标题搜索的覆盖索引', () => {
         ` WHERE (${ORDER_KEY}, title, id) > ('2026-09-01T00:00:00.000Z', '', '')` +
         ` ORDER BY ${ORDER_KEY}, title, id LIMIT 101`,
     )
-    expect(p).toContain('idx_articles_catalog')
+    expect(p).toContain('USING COVERING INDEX idx_articles_catalog')
     expect(p).not.toContain('TEMP B-TREE')
     db.close()
   })
@@ -100,18 +102,41 @@ describe('v15：目录分页 / 标题搜索的覆盖索引', () => {
         ` ORDER BY ${ORDER_KEY}, title, id LIMIT 101`,
     )
     // 关键：`SCAN articles` 不带 `USING ... INDEX` 就是回表扫 25MB 数据页。
-    expect(p).toContain('USING INDEX idx_articles_catalog')
+    expect(p).toContain('USING COVERING INDEX idx_articles_catalog')
     expect(p).not.toContain('TEMP B-TREE')
     db.close()
   })
 
-  it('升级到 v15 后 user_version 推进，重复打开不再重建', () => {
+  it('从 v15 升级到 v16：索引被重建，列补上了建立/更新时间', () => {
+    const db = freshDb()
+    // 模拟 v15 的库：索引只有 book/source_key，user_version 停在 15
+    db.exec('DROP INDEX idx_articles_catalog')
+    db.exec(
+      `CREATE INDEX idx_articles_catalog ON articles(${ORDER_KEY}, title, id, book, source_key)`,
+    )
+    db.exec('PRAGMA user_version = 15')
+    expect(ensureSchema(db)).toBe(SCHEMA_VERSION)
+    const sql = String(
+      db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_articles_catalog'").get()?.sql ?? '',
+    )
+    expect(sql).toContain('created_at')
+    expect(sql).toContain('updated_at')
+    const p = plan(
+      db,
+      `SELECT id, title, book, source_key, created_at, updated_at FROM articles` +
+        ` ORDER BY ${ORDER_KEY}, title, id LIMIT 101`,
+    )
+    expect(p).toContain('USING COVERING INDEX idx_articles_catalog')
+    db.close()
+  })
+
+  it('升级到 v16 后 user_version 推进，重复打开不再重建', () => {
     const db = new DatabaseSync(':memory:')
     db.exec('CREATE TABLE t (x)') // 占位，真正 schema 由 ensureSchema 建
     expect(ensureSchema(db)).toBe(SCHEMA_VERSION)
-    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(15)
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(16)
     expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).toBe(SCHEMA_VERSION)
-    // 再跑一次是幂等的（IF NOT EXISTS + 版本已够）
+    // 再跑一次是幂等的（版本已够）
     expect(ensureSchema(db)).toBe(SCHEMA_VERSION)
     db.close()
   })
