@@ -1,6 +1,63 @@
 # 交接记录
 
-最近一次：**2026-12-03** · 上一次：**2026-12-01**
+最近一次：**2026-12-04** · 上一次：**2026-12-03**
+
+## 2026-12-04（还债：分页之后的四处全量读取）
+
+> 给下一个接手的 agent：先读根目录 `AGENTS.md`（新增了「读写只碰需要的那一块」一节）、
+> `docs/ARCHITECTURE.md` **§三·十二**、`docs/PERF-NOTES.md §20–§23`。
+> 2026-12-03 那轮把目录/正文分层 + 按书分页做完了，但分页只治了「首屏和目录」——
+> 这一轮把剩下的四处「规模不随分页走」按顺序清掉了。
+
+### 当前状态
+
+- 分支 `main`，HEAD 见 `git log -1`；本轮工作树见 `git status`。
+- 无 schema 变化；没有新增 HTML 入口 / 路由。
+- 服务：5173 是常驻 prod；开发用 `dev.cmd` / `npm run dev:5174`。
+  **5173 上若还是旧进程，`/api/store/books`、`/api/store/articles/digest` 会 404**，
+  要用新接口得重启服务（`node server/stop.ts` → `node server/silent-start.ts`）。
+
+### 这轮清的债（对应 12-03 交接的「建议顺序」第 5–7 条）
+
+| # | 债 | 做法 | 提交 |
+|---|---|---|---|
+| 7 | 保存 / 导入后 `repo.list()` 回读整库 | `core/savedList.ts` 的 `applySavedPatch` + `SavedListUpdate`，单篇写只并那一条 | `a6e08a3` + `ab2f60a` |
+| 5a | 标题搜索留在客户端（分页后静默搜不到） | 搜索挪服务端 `?q=` + `likePattern` 转义；去抖 250ms；游标按「范围+搜索词」分开（`catalogKey`） | `42a0df8` + `bd7f0ff` |
+| 6 | 日志 / 打印 / 浏览 / 自动补全拉 23.9MB 整库正文 | 新增 `GET /articles/digest` 语言点投影（0.44MB）+ `useArticleProjection`；只剩导出拉全量 | 见下 |
+
+### 这轮新增的关键文件
+
+- `server/articleDigest.ts` + `server/sqliteStore.digest.test.ts`（11 条）
+- `src/core/articleDigest.ts` + `.test.ts`（15 条）+ `.contract.test.ts`（5 条，钉两端口径）
+- `src/reader/hooks/useArticleDigest.ts`（拉投影，`rows: null` = 没拉到）
+- `src/reader/hooks/useArticleCatalog.ts`（拉全库轻量目录，打印索引 / 词库浏览用）
+- `src/reader/hooks/useArticleProjection.ts`（把上面两个 + `fullEnabled` 打包成一个出口）
+- `src/core/savedList.ts`（`applySavedPatch` / `orderSavedArticles`）
+
+### 这轮立的规矩（**这才是重点，别只当修法看**）
+
+这次连着四次踩到同一个形状：**数据长大了，读取形状没变**，而且它**不报错**。
+所以规矩不能只写在交接文档里，已经落到三处可执行的地方：
+
+1. **`docs/ARCHITECTURE.md` §三·十二**：「读写都要只碰需要的那一块」——
+   目录/内容分开、要扫全库就加投影、搜索跟着数据走、写只碰动过的那几条、
+   `null` ≠ 空数组、全量入口唯一；后面附**落地顺序**（服务端纯函数 → 契约测试 →
+   adapter 可选方法 + 离线兜底 → 视图层一次删净旧调用点）和「顺序错了会返工」。
+2. **`AGENTS.md`**：「读写只碰需要的那一块（硬规则）」——开工前四问 + R10 + `null` 语义。
+3. **架构门禁 R10**（`tool/check_architecture.mjs`）：`src/reader/` 下出现
+   `ensureSavedFull(` 或 `.list()` 直接失败，白名单只有 `useArticleBootstrap` /
+   `exportFiles` / `backupIO`。**已实测能拦**（临时造一个违规文件即报错，随后删掉）。
+4. **`docs/TESTING.md` §3 踩坑 82 / 83**：82 = 性能债不会自己报错，只有量才拦得住；
+   83 = hook 测试里 `renderHook` 回调内新建 ref = 永远拉不到数据（这轮撞了两次，
+   失败长相极误导：`expected undefined to deeply equal [...]`）。
+
+### 仍然没做的
+
+1. **文章选择器虚拟滚动**：上限还是「一页 100 条 + 手动加载更多」，上千条命中时渲染会慢。
+2. **`title` 上没索引、没有 FTS5**：十万级要靠 FTS5（`words` / `article_sentences` 上建）。
+3. **启动对账仍延后**：现在只有打开**导出面板**才触发 `ensureSavedFull()` → `reconcile()`；
+   纯阅读不导出的用户，离线改动可能迟迟不同步。
+4. **`HybridArticleRepo.list()` 仍是全量兜底路径**（老服务端 / 离线），这是有意保留的退路。
 
 ## 2026-12-03（文章库扩容 / 首屏性能）
 
@@ -156,14 +213,24 @@
    **仍未做**：文章选择器虚拟滚动 / 服务端标题搜索；SQLite FTS5 正文搜索。
    另外「全部」这个范围仍是「不带 `book` 参数」，从所有书里按
    `COALESCE(created_at, updated_at)` → title → id 的顺序翻页（不按书分组）。
-2. **学习日志 / 打印 / 全库浏览 / 导出仍然会 `ensureSavedFull()` 拉全量正文。**
-   这是有意的过渡，不是最终形态；到大数据量要改成服务端聚合或按范围分页。
-3. **跨文章语言点自动补全依赖全量正文。**
-   首屏只加载当前篇正文时，`useLibraryAutoFill` 只能看到当前文章的语言点；
-   打开日志/导出拉全量后才会把历史文章补全。当前可接受，后续最好在服务端做。
-4. **启动对账延后。**
-   离线新建 / 待上传的文章，要等 `ensureSavedFull()` 被面板或导出触发时才 `reconcile()`。
-   如果用户一直只阅读、不打开这些面板，离线改动可能迟迟不同步。
+2. **~~学习日志 / 打印 / 全库浏览 / 导出仍然会 `ensureSavedFull()` 拉全量正文。~~ 已做（2026-12-04）。**
+   现在只有「导出备份 / 导出文章包」还调 `ensureSavedFull()`（它本来就需要整份正文）。
+   其他面板改吃两种瘦身投影：
+   - `GET /articles/digest`（`server/articleDigest.ts` + `core/articleDigest.ts`）→ 只有
+     「带语言点的句子 + 语言点七字段」，实测 0.44MB（整库 payload 23.9MB）。日志、全库浏览、
+     跨文章语言点自动补全用它。
+   - `GET /books` + 分页目录 → 打印索引 / 词库浏览只要 `id` + 标题 + 别名（222KB 明文），
+     按篇归属在词库自带的 `articleEntries` 里，正文一条都不读。
+   接线全在 `src/reader/hooks/useArticleProjection.ts`（`digest` / `catalog` / `fullEnabled`），
+   由 URL 面板状态开关，拉过不重拉。**门禁 R10 会拦**：`src/reader/` 下出现
+   `ensureSavedFull(` 或 `.list()` 直接失败（白名单只有 `useArticleBootstrap` / `exportFiles` / `backupIO`）。
+3. **~~跨文章语言点自动补全依赖全量正文。~~ 已做（2026-12-04）。**
+   `useLibraryAutoFill` 现在吃 `useArticleProjection` 的 `articlesForAutofill`：
+   投影拉到了就用投影（全库），没拉到才回退当前页。`null` 与空数组严格区分 ——
+   `null` = 没拉到（回退），空数组 = 全库真没有（不能回退，否则冒出别处没有的篇）。
+4. **启动对账仍延后（未变）。**
+   离线新建 / 待上传的文章，要等 `ensureSavedFull()` 被**导出面板**触发时才 `reconcile()`。
+   如果用户一直只阅读、不导出，离线改动可能迟迟不同步。这条没动过，仍是已知取舍。
 5. **~~保存 / 导入后仍会 `repo.list()` 拉全量。~~ 已做（2026-12-04）。**
    单篇写路径（`useArticleSave` 的存 / 删 / 改名，`useArticleImport` 的新建 / 多文件 / EPUB）
    改成 `setSaved((prev) => applySavedPatch(prev, { upsert / remove }))`，
@@ -213,8 +280,12 @@
    **服务端标题搜索已做**（2026-12-04，`?q=` + `likePattern` + `useArticleBootstrap` 的去抖与
    `catalogKey`）。**虚拟滚动仍未做**：选择器上限还是「一页 100 条 + 手动加载更多」，
    上千条命中时渲染会慢。`title` 上还没索引，十万级要靠 FTS5（见第 8 条）。
-6. **接着做**：日志 / 打印 / 全库浏览 / 导出 / 跨文章语言点自动补全仍 `ensureSavedFull()` 拉全量正文。
-   这是当前最大的一处「规模不随分页走」的债。
+6. ~~**接着做**：日志 / 打印 / 全库浏览 / 导出 / 跨文章语言点自动补全仍 `ensureSavedFull()` 拉全量正文。~~
+   **已做**（2026-12-04）：加了 `GET /articles/digest` 语言点投影（0.44MB，替代 23.9MB 整库）
+   与 `useArticleProjection`（`digest` / `catalog` / `fullEnabled` 三条开关）。
+   现在只有导出备份 / 导出文章包还拉全量 —— 那是它本来就需要的东西。
+   **设计规矩已落成三处**（别只当这次的修法看）：`docs/ARCHITECTURE.md` §三·十二、
+   `AGENTS.md` 的「读写只碰需要的那一块」、**门禁 R10**（`tool/check_architecture.mjs`）。
 7. ~~**接着做**：`useArticleSave` / `useArticleImport` / `backupIO` 保存或导入后仍 `repo.list()` 拉全量。~~
    **已做**（2026-12-04，`src/core/savedList.ts` + `applySavedPatch`）：单篇存/删/改名与新建/多文件/EPUB 导入
    都只把动过的那几条并进目录；`backupIO` 的覆盖/合并导入是有意保留的全量刷新。

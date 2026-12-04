@@ -373,6 +373,49 @@
 
 ---
 
+## 23. 日志 / 打印 / 浏览不再拉整库正文（2026-12-04）
+
+- **背景**：分页把首屏和目录都治了，但 `ReaderApp` 里还有一个 effect：
+  `if (journalOpen || exportOpen || browseAll || browseArticle) void ensureSavedFull()`。
+  也就是说——**打开学习日志、打印面板、全库浏览，就会把 1,033 篇的整份 payload 拉下来**。
+  实测 `articles.payload` 合计 **23.9MB**。
+- **先量再改**（临时脚本读 `data/xueba.db`，用完删）：
+
+  | 数据 | 行数 / 体积 |
+  |---|---|
+  | `articles` | 1,033 篇，payload 合计 **23.9MB** |
+  | `article_sentences` | 52,385 句，正文合计 **5.48MB** |
+  | `lang_points` | 3,293 条（其中 `at` 非空 **1,908** 条，涉及 39 篇） |
+  | `lang_point_terms` | 14,407 条 |
+  | **日志真正需要的** | 1,789 句正文（19.3 万字符）+ 1,908 条语言点 + 词条（24.6 万字符）≈ **0.44MB** |
+
+  差 54 倍。日志只需要「带语言点的那几句」，一条 translation / audio / reviewState 都不读；
+  打印索引和词库浏览更省 —— 只要 `id` / 标题 / 别名（**222KB 明文 / 40KB gzip**），
+  按篇归属在词库自带的 `articleEntries` 里，正文一条都不用。
+- **修法**：
+  1. `GET /articles/digest`（新）：只回「有语言点的文章 + 其中有语言点的句子 + 语言点七字段」。
+     SQL 先用 `WHERE EXISTS (SELECT 1 FROM lang_points …)` 筛文章，再按这页的 id 分三次查
+     `article_sentences` / `lang_points` / `lang_point_terms`。
+  2. `core/articleDigest.ts`：客户端同构实现（离线兜底 + `toJournalArticles` 形状转换），
+     `parseDigestLimit` / 游标口径由 `articleDigest.contract.test.ts` 与服务端钉死。
+  3. `useArticleProjection`：`digest`（日志 / 自动补全）+ `catalog`（打印 / 浏览）
+     + `fullEnabled`（只有导出才 `ensureSavedFull()`），三者由调用方按 URL 面板状态开关。
+  4. `useReaderViewData` 吃 `digest` / `catalog`，日志与打印索引都不再需要整份正文。
+- **关键选择**：
+  - **两步 SQL 不做 JOIN**：一篇几十句、每句又几条语言点，JOIN 行数翻几倍，
+    `LIMIT` 要按「篇」数就很别扭；先取一页文章 id，再按 id 查三次更直白也更稳定。
+  - **先筛 `EXISTS lang_points`**：没语言点的文章对日志零贡献，放进页里只会挤掉有用的那几篇。
+  - **`null` 与空数组分开**：`null` = 还没拉到（调用方回退当前页），
+    空数组 = 全库真的没有。混用会让「全库确实没语言点」被当成「没加载」而回退成全量。
+  - **投影按面板开关触发，拉过就不重拉**：否则每次关掉再打开都重扫一遍。
+  - **门禁 R10 兜住**：`src/reader/` 下出现 `ensureSavedFull(` 或 `.list()` 直接失败，
+    白名单只有 `useArticleBootstrap`（定义 + 老服务端兜底）、`exportFiles`（导出）、
+    `backupIO`（整库导入）。这类退化不报错，只能靠门禁。
+- **还没解决**：`HybridArticleRepo.list()` 仍是「老服务端 / 离线」的全量兜底路径；
+  导出备份 / 导出文章包仍然要整份正文（本来就该要）；选择器虚拟滚动与 FTS5 仍在债上。
+
+---
+
 ## 一句话总结
 
 > **交互热路径上，绝不允许出现随「词库规模 × 文档规模」增长的计算；派生计算要分层（随文档变 / 随词库变），大集合先索引成 `Set`/`Map`；重资产走静态服务，不进 bundle。**

@@ -62,7 +62,8 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
   ├ GET /api/store/health 通
   │    ├ GET /api/store/vocab|articles → 用 SQLite（vocab 响应带 updatedAt，写回时作乐观锁的 base）
   │    ├ GET /api/store/books → 书目录 + 每本文章数（不读文章 payload）
-  │    ├ GET /api/store/articles/meta?book=&cursor=&limit= → 目录分页（同样不读 payload）
+  │    ├ GET /api/store/articles/meta?book=&cursor=&limit=&q= → 目录分页 + 标题搜索（不读 payload）
+  │    ├ GET /api/store/articles/digest?cursor=&limit= → 语言点投影（只读有语言点的句子，约 0.44MB）
   │    ├ 服务端空库 → 把 IndexedDB 里的旧数据迁上去（if-empty，事务内检查）
   │    ├ PUT /api/store/vocab 带 X-Vocab-Base → 版本对不上返回 409（不覆盖，提示刷新）
   │    └ 每次写 SQLite 成功 → 顺手镜像一份 IndexedDB（本机备份）
@@ -84,6 +85,18 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
   `q` 先 trim 再截到 `META_QUERY_MAX = 80`，空串 = 不搜。**搜索可以和 `book` / `cursor` 叠加**，
   游标照常生效。为什么不放客户端：目录分页后客户端只有当前几页，本地过滤会把
   「明明存在的标题」判成搜不到，而且静默不报错。离线兜底由 `pageMeta` 的 `q` 选项做同样过滤。
+- **语言点投影**（2026-12-04）：`GET /articles/digest?cursor=&limit=` 只回「有语言点的文章 +
+  其中有语言点的句子 + 语言点七字段（`structure` / `grammar` / `idioms` / `phrases` / `usage` /
+  `source` / `at`）」，默认 `limit=200`、上限 500（比目录页小，因为每篇还带句子）。
+  日志、打印索引、全库浏览、跨文章语言点自动补全走它；**导出备份 / 导出文章包仍走全量**。
+  为什么要这个接口：`articles.payload` 合计 23.9MB，而日志真正需要的只有 1,789 句正文
+  + 1,908 条语言点 ≈ 0.44MB。SQL 先用 `WHERE EXISTS (SELECT 1 FROM lang_points …)` 筛文章
+  （没语言点的文章对日志零贡献，放进页里只挤掉有用的那几篇），再按这页 id 分三次查
+  `article_sentences` / `lang_points` / `lang_point_terms` —— **不做三表 JOIN**：一篇几十句、
+  每句又几条语言点，JOIN 行数翻几倍，`LIMIT` 还得按「篇」数，很别扭。
+  离线兜底 `core/articleDigest.ts` 的 `pageDigest`，两端常量与游标由
+  `core/articleDigest.contract.test.ts` 钉死。打印索引 / 词库浏览只要 `id` + 标题 + 别名
+  （`GET /books` + 分页目录，222KB 明文），按篇归属在词库自带的 `articleEntries` 里。
 - 服务端有值也不代表它最新：`HybridVocabRepo` 只在**服务端写失败/服务不可用**时给 IndexedDB
   镜像置 `vocab:dirty`（v3 的 `meta` store）。`load()` 看到脏标记才以本地为准，不会静默用
   服务端旧版把离线改动顶掉；正常镜像（只是成功保存后的副本）一律用服务端。下一次保存会带

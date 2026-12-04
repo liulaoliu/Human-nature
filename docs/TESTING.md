@@ -929,3 +929,32 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     任务明确写段落 / 短文 / 邮件，或文本至少两句且够长；单句仿写不硬套。
     改这块时至少跑 `src/core/writingRubric.test.ts`、`src/core/writing.test.ts` 和
     `WritingPanel.test.tsx`。
+
+82. **性能债不会自己报错 —— 只有量才拦得住**（2026-12-04）。分页那轮（`docs/HANDOFF.md` #5–#8）
+    连着踩了四次同一个形状：数据长大了、读取形状没变。最隐蔽的一次是目录分页之后
+    **标题搜索还留在客户端**：`saved` 只剩当前书第一页，本地 `filter(title.includes(q))`
+    等于「只在当前 100 条里搜」，**明明存在的文章被判成没搜到，且不报任何错**。
+    所以规矩落在三处，别只写文档：
+    - `docs/ARCHITECTURE.md` §三·十二 的设计期六条（目录/内容分开、投影、搜索跟着数据走、
+      写只碰动过的那几条、`null` ≠ 空数组、全量入口唯一）；
+    - **架构门禁 R10**：`src/reader/` 下出现 `ensureSavedFull(` 或 `.list()` 直接失败
+      （白名单 `useArticleBootstrap` / `exportFiles` / `backupIO`）；
+    - `AGENTS.md` 的「读写只碰需要的那一块」一节（开工前四问）。
+    实施顺序也在 §三·十二：服务端纯函数 + 测试 → 契约测试钉两端口径 →
+    adapter 可选方法 + 离线兜底 → 视图层一次删净旧调用点。顺序错了会返工。
+    改这块时至少跑 `src/core/articleMetaPaging.test.ts`（含 `.contract`）、
+    `src/core/articleDigest.test.ts`（含 `.contract`）、`server/sqliteStore.paging.test.ts`、
+    `server/sqliteStore.digest.test.ts`、`src/core/savedList.test.ts`、
+    `src/reader/hooks/useArticleBootstrap.test.tsx`、`useArticleProjection.test.tsx`
+    和 `useReaderViewData.test.tsx`。
+
+83. **hook 测试里 `renderHook` 回调内新建 ref = 永远拉不到数据**（2026-12-04）。
+    `useArticleDigest` / `useArticleCatalog` / `useArticleProjection` 的 `articles` 参数在
+    effect 依赖里；若写成 `renderHook(() => hook({ articles: { current: repo } }))`，
+    每次 render 都是**新对象** → effect 无限 cleanup → `alive` 立刻被置 false →
+    异步结果永远写不回 state。失败长相很误导：
+    `expected undefined to deeply equal ['a','b']` / `expected null to deeply equal []` /
+    `expected true to be false`（看着像 hook 逻辑错，实际是测试夹具错）。
+    规矩：`const articles = refOf(repo)` 写在 `renderHook` **外面**，回调里只用这个稳定引用。
+    同类坑：断言「已缓存不再请求」时**不要**写「最后一次调用是不带参数的那个」——
+    不会发生第二次请求，应断言调用次数不变。
