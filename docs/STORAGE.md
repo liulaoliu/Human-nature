@@ -79,6 +79,11 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
   `GET /books` 用 `GROUP BY NULLIF(TRIM(COALESCE(book,'')),'')` 一次算出书目录与每本计数。
   离线时同一套游标由 `core/articleMetaPaging.ts` 的 `pageMeta` 在内存里算，
   两边口径由 `core/articleMetaPaging.contract.test.ts` 钉死。
+- **标题搜索也在服务端**（2026-12-04）：`GET /articles/meta` 多一个 `q`，
+  `title LIKE ? ESCAPE '\'`（`server/articlePaging.ts` 的 `likePattern` 会把 `%` `_` `\` 转义成字面量），
+  `q` 先 trim 再截到 `META_QUERY_MAX = 80`，空串 = 不搜。**搜索可以和 `book` / `cursor` 叠加**，
+  游标照常生效。为什么不放客户端：目录分页后客户端只有当前几页，本地过滤会把
+  「明明存在的标题」判成搜不到，而且静默不报错。离线兜底由 `pageMeta` 的 `q` 选项做同样过滤。
 - 服务端有值也不代表它最新：`HybridVocabRepo` 只在**服务端写失败/服务不可用**时给 IndexedDB
   镜像置 `vocab:dirty`（v3 的 `meta` store）。`load()` 看到脏标记才以本地为准，不会静默用
   服务端旧版把离线改动顶掉；正常镜像（只是成功保存后的副本）一律用服务端。下一次保存会带

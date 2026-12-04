@@ -286,6 +286,14 @@
    ② 新文章的 `createdAt` 要在 `save()` **之前**定，老数据缺它就留空让仓储沿用库里的 `created_at`，
    别拿 `new Date()` 盖掉建立时间。改动后至少跑 `useReaderDoc.test.tsx` / `useArticleImport.test.tsx` /
    `exportApi.test.ts` / `savedList.test.ts`，其中前两个各有一条断言「`repo.list` 没被调用」。
+44. **目录分页之后，标题搜索不能留在客户端做**（2026-12-04）。`ArticlePicker` 原来是在本地
+   `saved` 数组上 `filter(title.includes(q))`。分页一上，`saved` 只有当前书的第一页（100 条），
+   本地过滤等于「只在已加载的几十篇里搜」—— 标题明明在库里，用户却搜不到，而且**不报错**。
+   规矩：搜索词发给服务端（`?q=`），SQL 里 `title LIKE ? ESCAPE '\'`，通配符 `%` `_` `\` 必须先转义
+   （`server/articlePaging.ts` 的 `likePattern`），否则搜 `100%` 会命中整库。
+   两个容易漏的点：① 游标要按「范围 + 搜索词」分开存（`catalogKey`），否则在搜索结果上点
+   「加载更多」会拿搜索的游标去翻全量；② 搜索词要**去抖**（250ms），清空要**立即生效**。
+   改动后跑 `useArticleBootstrap.test.tsx` / `ArticlePicker.test.tsx` / `server/sqliteStore.paging.test.ts`。
 
 ## 四、人工用例（自动化覆盖不到的，登记在此）
 
