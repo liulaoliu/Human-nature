@@ -6,10 +6,11 @@
  * v4 旧词条文章 id，v7 答题事件与聚合基线，v8 回译存档；
  * v5（学习记录快照）/ v6（文章上一版）已退役，只保留版本号；
  * v12 重新引入**节流版**学习记录快照（见 `SCHEMA_V12`）；v13 加奶牛工棚目标块进度；
- * v14 补答题事件去重索引（老库从没建过，导致每次整份同步都重复追加）。
+ * v14 补答题事件去重索引（老库从没建过，导致每次整份同步都重复追加）；
+ * v15 给目录分页 / 标题搜索建覆盖索引（见 `SCHEMA_V15`）。
  */
 
-export const SCHEMA_VERSION = 14
+export const SCHEMA_VERSION = 15
 
 export const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS vocab (
@@ -523,5 +524,37 @@ WHERE id NOT IN (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_answer_events_key ON answer_events(
   at, article_id, source, kind, cat, correct, COALESCE(question_id, '')
+);
+`
+
+/**
+ * v15：目录分页 / 标题搜索的覆盖索引。
+ *
+ * 症状：目录翻页和标题搜索在 1,033 篇上都要 **90ms**（本该是零点几毫秒）。
+ * 根因：`articles` 是一行装着整份 payload 的宽表（25MB / 6306 页）。目录查询要读
+ * `title`、`book`、`source_key`、`created_at` 这些**不在你主键索引里**的列，
+ * SQLite 只能 `SCAN articles` —— 整表 6306 页全读，哪怕最后只返回 101 行。
+ *
+ * 实测（1,033 篇 / 94MB 库）：
+
+ *   目录第一页        无索引 93.0ms → 有覆盖索引 17.3ms
+ *   目录第 2 页(keyset) 无索引 91.3ms → 有覆盖索引 17.2ms
+ *   标题搜索 %econom%   无索引 90.2ms → 有覆盖索引  0.3ms
+ *   标题搜索 无命中      无索引 90.2ms → 有覆盖索引  0.2ms
+ *   索引体积 0.13MB（相对 94MB 库可忽略）
+ *
+ * 为什么是表达式索引：分页稳定排序用的是 `COALESCE(created_at, updated_at)` → title → id
+ * （见 `server/articlePaging.ts` 的 `META_ORDER_KEY`），**表达式必须逐字一致**，
+ * 否则 SQLite 认不出来、还是会 temp b-tree 排序。后面追加 `book` / `source_key`
+ * 是因为目录行要返回它们，让整个查询「只用索引」覆盖掉（查询计划显示
+ * `SCAN articles USING INDEX idx_articles_catalog`，不再回表）。
+ *
+ * 注意：搜索仍走 `title LIKE '%词%'`，**前缀通配符用不上 B 树**，这里快是因为
+ * 只扫索引页（0.13MB）而不是数据页（25MB），不是索引直接等于了 LIKE。
+ * 真要到十万级，仍要 FTS5（见 TODO.md 的潜在技术债）。
+ */
+export const SCHEMA_V15 = `
+CREATE INDEX IF NOT EXISTS idx_articles_catalog ON articles(
+  COALESCE(created_at, updated_at), title, id, book, source_key
 );
 `

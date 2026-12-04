@@ -10,6 +10,7 @@ import {
   SCHEMA_V12,
   SCHEMA_V13,
   SCHEMA_V14,
+  SCHEMA_V15,
   SCHEMA_VERSION,
 } from './sqliteSchema.ts'
 import {
@@ -184,6 +185,12 @@ export function ensureSchema(db: DatabaseSync): number {
     // 先去重再建索引。这一步只在老库第一次打开时做，跑完 user_version=14 就不再进来。
     tx(db, () => { db.exec(SCHEMA_V14); db.exec('PRAGMA user_version = 14') })
     version = 14
+  }
+  if (version < 15) {
+    // 目录分页 / 标题搜索的覆盖索引：不加的话 1,033 篇上每次翻页都要扫
+    // 25MB 的宽表（实测 90ms）。索引进 tx 一起提交，建好后再 CHECKPOINT 回收 WAL。
+    tx(db, () => { db.exec(SCHEMA_V15); db.exec('PRAGMA user_version = 15') })
+    version = 15
   }
   return version
 }
