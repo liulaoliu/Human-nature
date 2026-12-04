@@ -1,7 +1,10 @@
 /** Model 层的边界。框架无关，测试时全部注入假实现。 */
 
 import type { LearningData } from './learning'
+import type { ArticleDigestPage, ArticleDigestQuery } from './articleDigest'
 import type { SavedArticle, VocabLibrary } from '../types/document'
+
+export type { ArticleDigestPage, ArticleDigestQuery } from './articleDigest'
 
 export type { SavedArticle } from '../types/document'
 
@@ -97,6 +100,15 @@ export interface ArticleRepoPort {
   listMetaPage?(query: ArticleMetaQuery): Promise<ArticleMetaPage>
   /** 书目录 + 每本文章数（`/books`）。不支持时调用方回退到 `listMeta()` 自己数。 */
   listBooks?(): Promise<BookSummary[]>
+  /**
+   * 一页**语言点投影**（只有带语言点的句子，没有整份正文）。
+   *
+   * 日志 / 打印索引 / 全库浏览 / 跨文章语言点自动补全要「扫全库」，但只读「哪句、原文、
+   * 语言点」。整份 `list()` 是 23.9MB，这份是 0.44MB。**别为了日志调 `list()`。**
+   *
+   * 不支持时调用方回退到 `list()` 自己抽。
+   */
+  listDigestPage?(query: ArticleDigestQuery): Promise<ArticleDigestPage>
   get(id: string): Promise<SavedArticle | null>
   save(article: SavedArticle): Promise<void>
   remove(id: string): Promise<void>

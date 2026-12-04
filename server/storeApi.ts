@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveDbPath, openStore, SCHEMA_VERSION, VocabConflictError } from './sqliteStore.ts'
 import { decodeCursor, parseBook, parseLimit, parseQuery } from './articlePaging.ts'
+import { parseDigestLimit } from './articleDigest.ts'
 import { startBackgroundMaintenance } from './sqliteMaintenance.ts'
 import { allowLocalRequest } from './sameOrigin.ts'
 import { localDayKey } from './localDate.ts'
@@ -247,6 +248,24 @@ export async function handleStoreApi(
     if (path === '/articles' && method === 'GET') {
       const body = JSON.stringify({ ok: true, articles: store.listArticles() })
       await sendBigJson(req, res, 200, body, contentKey('articles', body))
+      return
+    }
+
+    if (path === '/articles/digest' && method === 'GET') {
+      // 语言点投影：日志 / 打印索引 / 跨文章自动补全要「扫全库」，但只要「哪句、原文、语言点」。
+      // 整份 payload 23.9MB（本机实测），这一份 0.44MB —— 别再为了日志把正文全拉一遍。
+      // 必须在下面 `/articles/:id` 的 match 之前，否则 `digest` 会被当成文章 id。
+      const limit = parseDigestLimit(url.searchParams.get('limit'))
+      let cursor
+      try {
+        cursor = decodeCursor(url.searchParams.get('cursor'))
+      } catch (e) {
+        fail(res, 400, e instanceof Error ? e.message : '游标无效')
+        return
+      }
+      const page = store.listArticleDigestPage({ cursor, limit })
+      const body = JSON.stringify({ ok: true, ...page })
+      await sendBigJson(req, res, 200, body, contentKey('articles-digest', body))
       return
     }
 

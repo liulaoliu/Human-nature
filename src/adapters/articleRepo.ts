@@ -1,4 +1,6 @@
 import type {
+  ArticleDigestPage,
+  ArticleDigestQuery,
   ArticleMeta,
   ArticleMetaPage,
   ArticleMetaQuery,
@@ -7,6 +9,7 @@ import type {
   SavedArticle,
 } from '../core/ports'
 import { pageMeta, summarizeBooks } from '../core/articleMetaPaging'
+import { digestRows, pageDigest } from '../core/articleDigest'
 import { storeHealth, storeRequest } from './storeApi'
 import { HybridMode } from './hybridMode'
 
@@ -353,6 +356,32 @@ export class HybridArticleRepo implements ArticleRepoPort {
       }
     }
     return summarizeBooks(await this.localMetas())
+  }
+
+  /**
+   * 一页语言点投影。
+   *
+   * 在线：`GET /articles/digest?cursor=&limit=`（SQL 只查 `lang_points` + 带语言点的句子）。
+   * 离线：读本地镜像全量后自己抽 —— 离线没有 SQL，只能这样；但抽出来的形状是同一个。
+   *
+   * **注意**：这条路径不读 `/articles`（整份正文 23.9MB），日志/打印索引/自动补全都走它。
+   */
+  async listDigestPage(query: ArticleDigestQuery): Promise<ArticleDigestPage> {
+    if (await this.useSqlite()) {
+      try {
+        const qs = new URLSearchParams()
+        if (query.cursor) qs.set('cursor', query.cursor)
+        qs.set('limit', String(query.limit))
+        const r = await storeRequest<ArticleDigestPage>(`/articles/digest?${qs.toString()}`)
+        const syncById = new Map((await this.local.listSync()).map((m) => [m.id, m]))
+        // 删除失败留下的墓碑：服务端还没删掉，也不能先算进日志。
+        const articles = r.articles.filter((a) => !syncById.get(a.id)?.pendingDelete)
+        return { articles, nextCursor: r.nextCursor, hasMore: r.hasMore }
+      } catch {
+        this.hybrid.fail()
+      }
+    }
+    return pageDigest(digestRows(await this.local.list()), query)
   }
 
   /** 本地镜像 → 目录行（不带正文，和 `/articles/meta` 同形）。 */

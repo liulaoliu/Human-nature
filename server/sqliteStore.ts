@@ -15,6 +15,8 @@ import {
   type BookSummary,
   type MetaCursor,
 } from './articlePaging.ts'
+import type { ArticleDigestPage } from './articleDigest.ts'
+import { listArticleDigestPage as listDigestPage } from './sqliteArticleDigest.ts'
 import { backupBeforeMigration } from './sqliteBackup.ts'
 import { ensureSchema } from './sqliteMigrations.ts'
 import {
@@ -303,6 +305,16 @@ export interface Store {
   }): ArticleMetaPage
   /** 书目录 + 每本文章数（`GROUP BY book`），按书名排，「没归书」的单独算一类。 */
   listArticleBooks(): BookSummary[]
+  /**
+   * 一页**语言点投影**（不含正文其余字段）。
+   *
+   * 学习日志 / 打印索引 / 跨文章自动补全要「扫全库」，但只需要「哪句、原文、语言点」；
+   * 整份 payload 是 23.9MB，这份投影只取带语言点的句子（本机实测 0.44MB）。
+   * 排序与游标和目录分页同一套，翻页不会因为有人保存文章而错位。
+   *
+   * 只返回**有语言点**的文章 —— 没语言点的对日志毫无贡献，白占一页的额度。
+   */
+  listArticleDigestPage(opts: { cursor?: MetaCursor | null; limit: number }): ArticleDigestPage
   getArticle(id: string): unknown
   saveArticle(article: unknown): void
   removeArticle(id: string): void
@@ -647,6 +659,10 @@ export function openStore(dbPath: string): Store | null {
           .prepare('SELECT payload, created_at FROM articles ORDER BY updated_at DESC')
           .all()
           .map((r) => articleWithCreatedAt(parsePayload(String(r.payload)), r.created_at))
+      },
+      // 一页语言点投影 —— 实现在 sqliteArticleDigest.ts（本文件已顶到上帝文件门禁）。
+      listArticleDigestPage({ cursor = null, limit }) {
+        return listDigestPage(db, { cursor, limit })
       },
       getArticle(id) {
         const row = db.prepare('SELECT payload, created_at FROM articles WHERE id = ?').get(String(id))

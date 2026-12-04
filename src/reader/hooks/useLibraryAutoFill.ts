@@ -20,8 +20,15 @@ import { useLocalStorageState } from './useLocalStorageState'
 export interface UseLibraryAutoFillParams {
   /** 当前文档的句子（拿语言点用） */
   sentences: Pick<Sentence, 'id' | 'text' | 'language' | 'languages'>[] | null
-  /** 已保存的文章（id + 句子） */
+  /** 已保存的文章（id + 句子）；目录已分页时这里只有当前书的前几页，作兜底 */
   saved: { id: string; sentences: Pick<Sentence, 'id' | 'text' | 'language' | 'languages'>[] }[]
+  /**
+   * 全库语言点投影（`GET /articles/digest`）。
+   *
+   * 有值就用它扫全库（这才是「跨文章」该有的范围）；`null` / `undefined` 表示还没拉到
+   * 或老服务端没有这个接口，回退 `saved`。**空数组是有效值**：全库真没有语言点。
+   */
+  digest?: { id: string; sentences: Pick<Sentence, 'id' | 'text' | 'language' | 'languages'>[] }[] | null
   /** 当前文章的稳定标识 */
   articleIdentity: string | null
   /** 词库最新值（用 ref 读，避免把 library 变成依赖） */
@@ -49,6 +56,7 @@ export interface UseLibraryAutoFillResult {
 export function useLibraryAutoFill({
   sentences,
   saved,
+  digest,
   articleIdentity,
   libraryRef,
   libraryLoaded,
@@ -97,7 +105,9 @@ export function useLibraryAutoFill({
   useEffect(() => {
     if (!enabled || !libraryLoaded) return
     // 素材收集放在 effect 里：正文先画出来，再扫已保存文章；不再占首屏 render。
-    const others = saved.filter((a) => a.id !== articleIdentity)
+    // 投影拉全了就以它为准（目录分页后 `saved` 只有当前书前几页，拿它当「全部文章」会漏）。
+    const source = digest ?? saved
+    const others = source.filter((a) => a.id !== articleIdentity)
     const languagePoints = others.flatMap((a) =>
       languagePointsOf(a.sentences, { articleId: a.id, fileName: a.id }),
     )
@@ -116,6 +126,7 @@ export function useLibraryAutoFill({
     enabled,
     libraryLoaded,
     saved,
+    digest,
     sentences,
     articleIdentity,
     langCollected,

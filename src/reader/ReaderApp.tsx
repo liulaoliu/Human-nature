@@ -22,6 +22,7 @@ import { useVocabEdits } from './hooks/useVocabEdits'
 import { useArticleDerived } from './hooks/useArticleDerived'
 import { useArticleWorkspace } from './hooks/useArticleWorkspace'
 import { useReaderViewData } from './hooks/useReaderViewData'
+import { useArticleProjection } from './hooks/useArticleProjection'
 import { useSessionServices } from './hooks/useSessionServices'
 import ReaderScreenFromModel, { type ReaderAppModel } from './ReaderScreenFromModel'
 import { savedCatalogModel } from './savedCatalogModel'
@@ -103,16 +104,21 @@ export default function ReaderApp() {
   const { articleIndex, currentRef, currentSlug } = useReaderArticleIdentity(book, saved, articleKey, savedId)
   // 面板的开关走 URL（返回键能关面板）；调用方仍然写 setXxxOpen(true/false)
   const { route, panels } = useReaderPanelRouting(currentSlug)
-  // 只有真正需要全库正文的面板才拉全量；首屏和普通阅读只拿元数据 + 当前篇。
-  useEffect(() => {
-    if (panels.journalOpen || panels.exportOpen || panels.browseAll || panels.browseArticle) {
-      void ensureSavedFull()
-    }
-  }, [panels.journalOpen, panels.exportOpen, panels.browseAll, panels.browseArticle, ensureSavedFull])
+  /*
+   * 只有「导出备份 / 导出文章包」要整份正文；日志、打印、全库浏览、跨文章语言点补全
+   * 改吃轻量投影（见 hooks/useArticleProjection），别再顺手拉 23.9MB 整库。
+   */
+  const projection = useArticleProjection({
+    articles, saved,
+    digestEnabled: panels.journalOpen || panels.browseAll || panels.browseArticle,
+    catalogEnabled: panels.exportOpen || panels.browseAll || panels.browseArticle,
+    fullEnabled: panels.exportOpen,
+    onNeedFull: ensureSavedFull,
+  })
   const navigate = useNavigate()
-  /** 生词浏览页的筛选也走 URL query：刷新 / 分享回到同一组筛选（只 replace，不堆历史）。 */
+  /** 生词浏览页的筛选也走 URL query（只 replace，不堆历史）。 */
   const browseFilters = useBrowseFilters(route.panel === 'browse-article' ? 'article' : 'all')
-  /** 选中句子后自动 TTS 朗读：见 useReaderPrefs.autoSpeak；引擎 / 音色 / 预生成都在 useReaderSpeech。 */
+  /** 选中句子后自动 TTS 朗读；引擎 / 音色 / 预生成都在 useReaderSpeech。 */
   const { ttsAccents, speaking, pregenApi } = useReaderSpeech({ doc, selectedId, ttsVoice, flash })
   const highlight = useReaderHighlightState()
   const {
@@ -231,6 +237,7 @@ export default function ReaderApp() {
   const { lookupTatoeba, tatoebaReady } = useLibraryAutoFill({
     sentences: doc?.sentences ?? null,
     saved,
+    digest: projection.articlesForAutofill,
     articleIdentity,
     libraryRef,
     libraryLoaded,
@@ -537,6 +544,8 @@ export default function ReaderApp() {
     quizArticleKinds: services.quizArticleKinds as ArticleQuizKind[],
     studiedDays,
     saved,
+    digest: projection.digest,
+    catalog: projection.catalog,
     activity,
     practice,
     journalDay: panels.journalDay,

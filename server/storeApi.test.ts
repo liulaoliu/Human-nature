@@ -317,6 +317,102 @@ describe('目录分页 API（/books 与 /articles/meta）', () => {
   })
 })
 
+describe('语言点投影 API（/articles/digest）', () => {
+  interface DigestResponse {
+    ok: boolean
+    articles: { id: string; title: string; sentences: { id: string; text: string; languages: Record<string, unknown>[] }[] }[]
+    nextCursor: string | null
+    hasMore: boolean
+  }
+
+  const putDigestArticle = (a: Record<string, unknown>): Promise<Response> =>
+    fetch(`${baseUrl}/api/store/articles/${String(a.id)}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(a),
+    })
+
+  const langDoc = (id: string, createdAt: string, withLang: boolean): Record<string, unknown> => ({
+    id,
+    title: id,
+    text: `${id} 正文`,
+    paragraphs: [],
+    sentences: [
+      {
+        id: 's1',
+        paraId: 'p1',
+        text: `${id} 的一句话。`,
+        audio: null,
+        translation: '译文',
+        grammarNote: null,
+        collocations: [],
+        vocab: [],
+        tags: [],
+        ...(withLang ? { languages: [{ structure: '结构', at: '2026-10-01T00:00:00.000Z' }] } : {}),
+      },
+    ],
+    createdAt,
+    updatedAt: '2026-12-03T00:00:00.000Z',
+  })
+
+  const digest = async (qs = ''): Promise<DigestResponse> =>
+    json<DigestResponse>(await fetch(`${baseUrl}/api/store/articles/digest${qs}`))
+
+  it('只回有语言点的文章与句子，正文其余字段不出现', async () => {
+    await putDigestArticle(langDoc('dg:with', '2026-07-01T00:00:00.000Z', true))
+    await putDigestArticle(langDoc('dg:without', '2026-07-02T00:00:00.000Z', false))
+
+    const page = await digest('?limit=100')
+    expect(page.ok).toBe(true)
+    expect(page.articles.map((a) => a.id)).toEqual(['dg:with'])
+    const s = page.articles[0]?.sentences[0]
+    expect(s?.text).toBe('dg:with 的一句话。')
+    // 瘦身的证据：译文 / 音频 / 复习状态一个都没跟着来
+    expect(Object.keys(s ?? {}).sort()).toEqual(['id', 'languages', 'text'])
+    expect(s?.languages[0]).toMatchObject({ structure: '结构', at: '2026-10-01T00:00:00.000Z' })
+  })
+
+  it('游标能翻到底，不漏不重（没语言点的不占额度）', async () => {
+    for (let i = 1; i <= 3; i++) {
+      await putDigestArticle(langDoc(`dg:page${i}`, `2026-06-0${i}T00:00:00.000Z`, true))
+    }
+    const seen: string[] = []
+    let cursor: string | null = null
+    for (let i = 0; i < 10; i++) {
+      const qs: string = `?limit=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+      const page = await digest(qs)
+      seen.push(...page.articles.map((a) => a.id))
+      if (!page.hasMore || !page.nextCursor) break
+      cursor = page.nextCursor
+    }
+    // 库里还有前一条用例造的文章，所以只比对这一批（顺序必须是建立时间升序）
+    const ours = seen.filter((id) => id.startsWith('dg:page'))
+    expect(ours).toEqual(['dg:page1', 'dg:page2', 'dg:page3'])
+    expect(new Set(seen).size).toBe(seen.length)
+  })
+
+  it('坏游标回 400（与目录分页同一口径，不静默当第一页）', async () => {
+    const res = await fetch(`${baseUrl}/api/store/articles/digest?cursor=不是游标`)
+    expect(res.status).toBe(400)
+    const body = await json<{ ok: boolean; error: string }>(res)
+    expect(body.ok).toBe(false)
+    expect(body.error).toContain('游标无效')
+  })
+
+  it('limit 坏值回默认、超上限夹到 500（条数是显示偏好，不该 400）', async () => {
+    expect((await fetch(`${baseUrl}/api/store/articles/digest?limit=abc`)).status).toBe(200)
+    expect((await fetch(`${baseUrl}/api/store/articles/digest?limit=0`)).status).toBe(200)
+    const big = await digest('?limit=99999')
+    expect(big.ok).toBe(true)
+  })
+
+  it('不会被当成文章 id（`/articles/:id` 那条路由必须排在后面）', async () => {
+    // 假如路由顺序写反，这里会 404（去库里找 id 为 "digest" 的文章）
+    const res = await fetch(`${baseUrl}/api/store/articles/digest`)
+    expect(res.status).toBe(200)
+  })
+})
+
 describe('学习记录快照 API', () => {
   it('手动拍 → 列表 → 覆盖 → 恢复；缺 at 返回 400', async () => {
     const put = (body: unknown): Promise<Response> =>
