@@ -201,12 +201,14 @@
 
 ```bash
 npm install
-npm run dev
+npm run dev:all
 ```
 
-然后打开 **http://localhost:5173/**（会直接进阅读页）。
-
-- Windows 也可以双击 `dev.cmd` 启动。
+- **5173 是常驻 prod**（`config.json` 的 `mode: "static"`，服务构建产物 `dist/`）；
+- **5174 是开发服务器**（Vite HMR，改代码即时生效），打开 **http://localhost:5174/reader**；
+- `dev:all` 还会监听源码并自动重建 `dist/`，刷新 5173 就能看到最新构建。
+- Windows 也可以双击 `dev.cmd` 启动（等价于 `npm run dev:all`）。
+- 不要把 `npm run dev` 起在 5173：那是常驻服务的端口（`dev.sh` 已改为 `dev:all`）。
 - 不要直接双击 `dist/index.html`：麦克风、文章加载等功能需要 `http://localhost`。
 
 想用生产构建（首屏更快，但没有热更新）：

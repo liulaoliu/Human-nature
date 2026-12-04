@@ -13,8 +13,8 @@
 - 分支 `main`，**HEAD `818a27c` + 本轮两个提交，尚未 push**（起始点 `1eb68ca` 时领先 20 个）。
 - 无 schema 变化；没有新增 HTML 入口 / 路由。
 - 实时数据：**1,033 篇已保存文章 / 14 本书**（13 期 The Economist EPUB + 原来的 2016-09-10 期）。
-- 服务：5173 是常驻 prod；开发用 `dev.cmd` / `npm run dev:5174`，不要把 dev 起在 5173。
-  **注意：5173 上跑的还是旧进程，`/api/store/books` 会 404**，要用新接口得重启服务。
+- 服务：5173 是常驻 prod（`mode: "static"`，服务 `dist/`）；开发用 `dev.cmd` / `dev.sh` / `npm run dev:all`（5174），不要把 dev 起在 5173。
+  （2026-12-04：已重建 `dist/` 并重启常驻服务，`/api/store/books`、按书分页接口在 5173 正常。）
 - 门禁：`npm run gates` 全绿 —— **374 个测试文件 / 3212 passed / 5 skipped**，
   tsc + server typecheck + 上帝文件 + hook 体量 + 架构 R1–R9 + vocab-sense + ESLint 全过。
 

@@ -312,7 +312,7 @@
 | 学习记录「重建并核对」 | 侧栏「统计」→ 底部「重建并核对」 | 服务在跑：提示「核对一致」或列出差异项（只读，不改本地）；服务没起：提示重建失败，页面数据不变 |
 | 回译训练 / 存档 | 顶栏「🔁 回译」→ 选一句写英文 → AI 批改（没 key 时复制提示词、粘回 JSON）→ 退出重进/刷新 → 历史 | 提交前不显示原句；批改后有分数、原文对照、专名不计分提示；记录（中文/答案/原句/批改）重启后仍在，文章删了也能在「全部」历史回看 |
 | 旧地址兼容 | 浏览器打开 `/reader.html#/a/<slug>`（收藏夹里的老链接） | 地址栏 `replaceState` 成 `/reader/a/<slug>`，文章正常打开；普通路径不被改写 |
-| dev SPA 回落 | dev server 跑着时：`curl -s -o /dev/null -w '%{http_code} %{content_type}' http://localhost:5173/reader`；再试 `/reader/a/x`、`/assets/nope.js`、`/reader/missing.js` | `/reader` 与 `/reader/a/x` 返回 `200 text/html`；两个带扩展名的缺失资源返回 `404`（不能回落成 HTML） |
+| dev SPA 回落 | dev server 跑着时（5174）：`curl -s -o /dev/null -w '%{http_code} %{content_type}' http://localhost:5174/reader`；再试 `/reader/a/x`、`/assets/nope.js`、`/reader/missing.js` | `/reader` 与 `/reader/a/x` 返回 `200 text/html`；两个带扩展名的缺失资源返回 `404`（不能回落成 HTML） |
 | D老师小课堂 · 完整闭环 | 打开一篇有译文/语言点的文章 → 顶栏「🖋 D老师小课堂」→ 选金句 → 填空 → 拼句 → 小结 → 本句仿写 → 逆向回顾（先默写，再故意点「看答案」） | 每一步有即时反馈；首答全对才算掌握；直接看答案不算掌握；进度刷新后还在；总结页可导出 Markdown |
 | D老师小课堂 · AI 金句课 | 点「AI 生成本课」或跑一次 `D指导指导指导` | 本篇没有金句课时生成；生成后 D指导 不再排这一项；文案显示 D老师小课堂；切到别的文章后旧结果不会写进新文章 |
 | D老师小课堂 · 旧备份 | 用没有 `golden` / `goldenDrills` 的旧备份做「合并导入」 | 现有金句课和进度保留；文章正文/词库正常合并；不报错 |

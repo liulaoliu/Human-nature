@@ -622,7 +622,7 @@ HTML 规定 `<p>` 只能装 phrasing content（`span` / `b` / `button`…），*
 别凭感觉。两条命令：
 
 ```bash
-curl -s -o /dev/null -w "%{time_total}s\n" http://localhost:5173/reader      # dev
+curl -s -o /dev/null -w "%{time_total}s\n" http://localhost:5174/reader      # dev
 curl -s -H 'Accept-Encoding: gzip' -o /dev/null -w "%{size_download}B %{time_total}s\n" <bundle>  # 生产
 ```
 
@@ -643,8 +643,9 @@ curl -s -H 'Accept-Encoding: gzip' -o /dev/null -w "%{size_download}B %{time_tot
 | dev（vite） | **219 个模块**，独立请求，import 瀑布最深 7 层 |
 | 生产（`npm run app`） | **4 个首屏 JS chunk 共约 923KB → gzip 321KB** + 一个 css；`ReaderRoot` 单块 453KB，已低于 500KB 警告线 |
 
-所以「首屏还是慢」先确认跑的是哪个：日常开发用 `npm run dev`（有 HMR，慢是 vite 的固有代价），
-要看真实体感用 **`npm run app`**（build + 起生产服务，同一个 5173 端口）。
+所以「首屏还是慢」先确认跑的是哪个：日常开发用 `dev.cmd` / `dev.sh` / `npm run dev:all`
+（dev 在 5174，有 HMR，慢是 vite 的固有代价），要看真实体感用 **`npm run app`**
+（build + 起生产服务，同一个 5173 端口；常驻服务开着时先停掉，避免端口冲突）。
 
 ⚠️ `server/httpApp.ts` 的静态服务现在会 **gzip 文本资源**（js/css/html/json/tsv，>1KB，
 按 mtime+size 缓存结果）。这个以前是缺的 —— 首屏几百 KB 的 JS 一直明文发。
