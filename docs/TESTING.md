@@ -958,3 +958,18 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     规矩：`const articles = refOf(repo)` 写在 `renderHook` **外面**，回调里只用这个稳定引用。
     同类坑：断言「已缓存不再请求」时**不要**写「最后一次调用是不带参数的那个」——
     不会发生第二次请求，应断言调用次数不变。
+
+84. **性能「慢」先量再猜，别凭直觉归因**（2026-12-04）。目录翻页 / 标题搜索 90ms，
+    我先写进交接文档的判断是「`title` 没索引、要上 FTS5」——**错了**。真实病因是
+    `articles` 是宽表（1,033 篇 / 25MB / 6306 页），查询要的 `title` 等列不在索引里，
+    SQLite 只能 `SCAN articles`，与 `LIKE` / `ORDER BY` 都无关。
+    定位手法：**固定数据，只改 `SELECT` 的列**，看耗时跳变点（`SELECT id` 0.45ms vs
+    `SELECT title` 92ms），再 `EXPLAIN QUERY PLAN` 确认是不是回表。
+    规矩：
+    - 加索引前**必须**先 `EXPLAIN QUERY PLAN`，看到 `SCAN xxx` + `USE TEMP B-TREE FOR ORDER BY`
+      才说明索引没命中；
+    - 表达式索引（如 `COALESCE(created_at, updated_at)`）**必须逐字复刻** ORDER BY 的写法，
+      差一个空格都认不出；**改排序键 = 必须同步改索引**；
+    - **性能断言盯查询计划，不盯毫秒**：毫秒随机器/页缓存抖动，计划稳（见
+      `server/sqliteStore.catalogIndex.test.ts` —— 断言出现 `USING INDEX xxx` 且没有 `TEMP B-TREE`）。
+

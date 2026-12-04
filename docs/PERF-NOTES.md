@@ -416,6 +416,54 @@
 
 ---
 
+## 24. 目录查询 90ms → 0.4ms：宽表扫描与覆盖索引（2026-12-04 同日第三轮）
+
+**症状**：目录翻页和标题搜索在 1,033 篇上各要 **90ms**。上一轮我以为「搜索慢是因为
+`title` 没索引 / 没有 FTS5」，**这个判断是错的**。
+
+**定位手法（比猜有用）**：固定表和数据，只改 `SELECT` 的列，看耗时跳变点。
+
+| 语句 | 耗时 | 查询计划 |
+|---|---|---|
+| `SELECT id FROM articles` | 0.45ms | `SCAN articles USING COVERING INDEX sqlite_autoindex_articles_1` |
+| `SELECT title FROM articles` | **92.2ms** | `SCAN articles` |
+| `SELECT id, title FROM articles` | **92.3ms** | `SCAN articles` |
+| `WHERE title LIKE '%zzz%'`（0 命中） | **91.8ms** | `SCAN articles` |
+| `WHERE LENGTH(title) > 0`（不 LIKE） | **90.7ms** | `SCAN articles` |
+
+→ 拿到 `title` 就 90ms，与 `LIKE`、`ORDER BY` 全都无关。**因为 `articles` 是
+一行装整份 payload 的宽表（25.0MB / 6306 页），任何非索引列都要回表读数据页。**
+
+**修法**：`SCHEMA_V15` 建表达式覆盖索引（0.13MB）
+```sql
+CREATE INDEX IF NOT EXISTS idx_articles_catalog ON articles(
+  COALESCE(created_at, updated_at), title, id, book, source_key
+);
+```
+真实库副本实测：目录第一页 92.1 → **17.5ms**；第 2 页 keyset 91.7 → **17.8ms**；
+标题搜索 90.2 → **0.4ms**。迁移 1.6s，库 94.4 → 94.5MB。
+
+**三个关键选择**
+- **表达式索引必须逐字复刻排序键**：`COALESCE(created_at, updated_at)` 一旦和
+  `server/articlePaging.ts` 的 `META_ORDER_KEY` 写法不一致，SQLite 认不出来，
+  立刻退回 `USE TEMP B-TREE FOR ORDER BY`。**改排序键 = 必须同步改索引 + 改测试。**
+- **索引末尾追加 `book` / `source_key`**：目录行要返回它们。带上才能「只用索引」覆盖整个
+  SELECT（计划显示 `SCAN articles USING INDEX`，不回表）。不带的话还是 17ms 那个量级
+  （因为每行还要回表取这两列）。
+- **测试盯查询计划，不盯毫秒**：`server/sqliteStore.catalogIndex.test.ts` 断言计划里出现
+  `USING INDEX idx_articles_catalog` 且没有 `TEMP B-TREE`。毫秒数随机器和页缓存抖动，
+  计划不会 —— 这是「性能断言」唯一稳得住的形式。
+
+**没解决的**：`title LIKE '%词%'` 的前缀通配符仍然用不上 B 树，快是因为只扫索引页
+（0.13MB）而不是数据页（25MB），**不等于有了全文索引**。正文搜索 / 十万级仍要 FTS5
+（`TODO.md` T2，触发条件 > 2 万篇）。
+
+**教训**：**「慢」先量再猜。** 我上一轮凭直觉把 90ms 归因到「没索引、没 FTS5」，
+结果建 FTS5 的计划其实是浪费 —— 真正的病是宽表回表。一行 `EXPLAIN QUERY PLAN` 就能省掉
+一次错误的重构。
+
+---
+
 ## 一句话总结
 
 > **交互热路径上，绝不允许出现随「词库规模 × 文档规模」增长的计算；派生计算要分层（随文档变 / 随词库变），大集合先索引成 `Set`/`Map`；重资产走静态服务，不进 bundle。**

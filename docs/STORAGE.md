@@ -130,7 +130,25 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
 ## 四、数据库长什么样
 
 文件：`data/xueba.db`（可用 `XUEBA_DB` 覆盖），目录随项目，已被 `.gitignore` 忽略。
-schema 版本：`PRAGMA user_version = 14`（v3 建学习记录表，v4 修旧词条的标题式文章 id，v7 加答题事件与聚合基线，v8 加回译存档，v9 加 D老师小课堂进度，v10 给 `writing_records` 补 `source / sentence_id / exam_id`，v11 加错因复习状态，v12 恢复**节流版**学习记录快照，v13 加奶牛工棚目标块进度，v14 去重老库 `answer_events` 并补上唯一索引 `idx_answer_events_key`；v5 的旧快照表当时退役，v6 的文章上一版也退役，只保留版本号）。
+schema 版本：`PRAGMA user_version = 15`（v3 建学习记录表，v4 修旧词条的标题式文章 id，v7 加答题事件与聚合基线，v8 加回译存档，v9 加 D老师小课堂进度，v10 给 `writing_records` 补 `source / sentence_id / exam_id`，v11 加错因复习状态，v12 恢复**节流版**学习记录快照，v13 加奶牛工棚目标块进度，v14 去重老库 `answer_events` 并补上唯一索引 `idx_answer_events_key`，v15 建目录分页 / 标题搜索的覆盖索引 `idx_articles_catalog`；v5 的旧快照表当时退役，v6 的文章上一版也退役，只保留版本号）。
+
+**v15 覆盖索引（2026-12-04）** —— 加它之前，目录翻页和标题搜索在 1,033 篇上各要 **90ms**：
+
+| 查询 | 加索引前 | 加索引后 |
+|---|---|---|
+| 目录第一页 | 92.1ms（`SCAN articles` + temp b-tree） | **17.5ms** |
+| 目录第 2 页（keyset） | 91.7ms | **17.8ms** |
+| 标题搜索 `%econom%` | 90.2ms | **0.4ms** |
+
+索引 0.13MB，库 94.4 → 94.5MB。**根因不是 `LIKE`**：`articles` 一行装着整份 payload（25MB / 6306 页），
+目录要读的 `title` / `book` / `source_key` / `created_at` 都不在主键索引里，SQLite 只能整表扫。
+两个必须注意的点：
+- 索引第一列是**表达式** `COALESCE(created_at, updated_at)`，必须与 `server/articlePaging.ts` 的
+  `META_ORDER_KEY` **逐字一致**，否则认不出来、退回 temp b-tree 排序；
+- 搜索仍是 `title LIKE '%词%'`，**前缀通配符用不上 B 树**。它变快是因为只扫 0.13MB 索引页
+  而不是 25MB 数据页。真到十万级仍要 FTS5（见 `TODO.md` 的潜在技术债）。
+回归测试 `server/sqliteStore.catalogIndex.test.ts` 盯的是**查询计划**（要求出现
+`USING INDEX idx_articles_catalog` 且没有 `TEMP B-TREE`），不是毫秒数 —— 速度随机器变，计划不会。
 
 ### 4.1 事实来源（JSON 快照）
 

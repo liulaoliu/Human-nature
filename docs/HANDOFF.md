@@ -53,11 +53,74 @@
 
 ### 仍然没做的
 
-1. **文章选择器虚拟滚动**：上限还是「一页 100 条 + 手动加载更多」，上千条命中时渲染会慢。
-2. **`title` 上没索引、没有 FTS5**：十万级要靠 FTS5（`words` / `article_sentences` 上建）。
-3. **启动对账仍延后**：现在只有打开**导出面板**才触发 `ensureSavedFull()` → `reconcile()`；
-   纯阅读不导出的用户，离线改动可能迟迟不同步。
-4. **`HybridArticleRepo.list()` 仍是全量兜底路径**（老服务端 / 离线），这是有意保留的退路。
+> 2026-12-04 第二轮已处理掉原第 2 条（标题搜索没索引）：见 `docs/STORAGE.md` 的 **v15 覆盖索引**。
+> 剩下的四条**都写进 `TODO.md` 的「潜在技术债」**，每条带量级阈值 —— 没到阈值别提前优化。
+
+1. **文章选择器虚拟滚动**（`TODO.md` T1）：上限还是「一页 100 条 + 手动加载更多」。
+   实测 1,033 篇不卡；单次渲染 **> 2,000 个节点** 再动。
+2. ~~**`title` 上没索引、没有 FTS5**~~ → **索引已做**（v15，搜索 90ms → 0.4ms）；
+   **FTS5 仍未做**（`TODO.md` T2）：`LIKE '%词%'` 的前缀通配符用不上 B 树，
+   十万级 / 正文搜索要靠 FTS5，触发条件是 **> 2 万篇**。
+3. **启动对账仍延后**（`TODO.md` T3）：现在只有打开**导出面板**才触发
+   `ensureSavedFull()` → `reconcile()`；纯阅读不导出的用户，离线改动可能迟迟不同步。
+4. **`HybridArticleRepo.list()` 仍是全量兜底路径**（`TODO.md` T4，老服务端 / 离线），
+   这是有意保留的退路，不是漏改。
+
+## 2026-12-04（第二轮：目录查询的覆盖索引）
+
+> 这一轮只做一件事，但推翻了我上一轮写在交接里的判断，所以单独记。
+
+**上一轮留下的判断是错的**：我写的是「`title` 上没索引，十万级要靠 FTS5」。
+实测下来，**1,033 篇时目录翻页和标题搜索各要 90ms，而根因不是 `LIKE`**。
+
+**根因**：`articles` 是一行装着整份 payload 的宽表（实测 25.0MB / 6306 页）。
+目录查询要读 `title` / `book` / `source_key` / `created_at`，这些列**都不在主键索引里**，
+SQLite 只能 `SCAN articles` + `USE TEMP B-TREE FOR ORDER BY` —— 整表扫完再排序。
+
+关键对照（同一张库，只改 SELECT 的列）：
+
+| 语句 | 耗时 | 计划 |
+|---|---|---|
+| `SELECT id FROM articles` | 0.45ms | `SCAN articles USING COVERING INDEX sqlite_autoindex_articles_1` |
+| `SELECT title FROM articles` | **92.2ms** | `SCAN articles` |
+| `SELECT id, title FROM articles` | **92.3ms** | `SCAN articles` |
+| `... WHERE title LIKE '%zzz%'`（0 命中） | **91.8ms** | `SCAN articles` |
+| `... WHERE LENGTH(title) > 0`（不 LIKE） | **90.7ms** | `SCAN articles` |
+
+→ **只要有 `title`，90ms 就到手了，跟搜不搜、排不排序无关。** 因为 `articles` 主键是
+`id`（非覆盖的普通行存），要拿任何非索引列都得回表读 payload 所在的页。
+
+**修法**：`SCHEMA_V15` 建表达式覆盖索引
+
+```sql
+CREATE INDEX IF NOT EXISTS idx_articles_catalog ON articles(
+  COALESCE(created_at, updated_at), title, id, book, source_key
+);
+```
+
+效果（真实库 `data/xueba.db` 副本上跑 v15 迁移实测）：
+
+| 查询 | 迁移前 | 迁移后 |
+|---|---|---|
+| 目录第一页 | 92.1ms | **17.5ms** |
+| 目录第 2 页（keyset） | 91.7ms | **17.8ms** |
+| 标题搜索 `%econom%` | 90.2ms | **0.4ms** |
+
+迁移耗时 1.6s（99MB 库），库体积 94.4 → **94.5MB**（索引 0.13MB）。
+
+**两条必须记住的约束**（已写进 `docs/STORAGE.md`）：
+1. 索引第一列是**表达式** `COALESCE(created_at, updated_at)`，必须与
+   `server/articlePaging.ts` 的 `META_ORDER_KEY` **逐字一致**，否则 SQLite 认不出来、
+   照样 temp b-tree 排序 —— 也就是说**以后改排序键，必须同时改索引**。
+2. 搜索仍是 `title LIKE '%词%'`，**前缀通配符用不上 B 树**。它快是因为只扫 0.13MB
+   索引页而不是 25MB 数据页，**不等于有了全文索引**。十万级 / 正文搜索仍要 FTS5。
+
+**回归测试盯查询计划，不盯毫秒**：`server/sqliteStore.catalogIndex.test.ts`（5 条）断言
+计划里出现 `USING INDEX idx_articles_catalog` 且**没有** `TEMP B-TREE`。
+毫秒数随机器/缓存波动，计划不会 —— 这比「跑够快就绿」可靠得多。
+
+**遗留的债**：`TODO.md` 新开了「潜在技术债」一节（T1 虚拟滚动 / T2 FTS5 / T3 启动对账 /
+T4 全量兜底），每条都写了**量级阈值**和「到时候怎么改」。没到阈值就别提前优化。
 
 ## 2026-12-03（文章库扩容 / 首屏性能）
 
