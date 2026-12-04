@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from 'react'
 import type { ArticleBook } from '../../core/matchArticle'
 import type { ArticleRepoPort, SavedArticle } from '../../core/ports'
+import type { SavedListUpdate } from '../../core/savedList'
 import type { ArticleOrigin, Sentence, SentenceLanguage } from '../../types/document'
 import type { BatchItemLike } from '../batchItem'
 import { useReaderDoc, type ReaderDoc } from './useReaderDoc'
@@ -29,7 +30,7 @@ export interface UseArticleWorkspaceParams {
   setDoc: Dispatch<SetStateAction<ReaderDoc | null>>
   saved: SavedArticle[]
   loadSavedById: (id: string) => Promise<SavedArticle | null>
-  setSaved: (v: SavedArticle[]) => void
+  setSaved: (v: SavedListUpdate) => void
   savedLoaded: boolean
 }
 

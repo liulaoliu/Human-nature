@@ -213,6 +213,37 @@ describe('useReaderDoc：保存 / 删除 / 改名', () => {
     expect(p.setArticleTitle).toHaveBeenCalledWith('Keep')
   })
 
+  it('保存只把这一条并进目录，不再回读整库', async () => {
+    const other = article({ id: 'saved:2', title: 'Other', updatedAt: '2026-10-01T00:00:00.000Z' })
+    const existing = article({ title: 'Old', updatedAt: '2026-10-05T00:00:00.000Z' })
+    const { p, repo, result } = setup({
+      doc: seg,
+      savedId: 'saved:1',
+      articleTitle: 'Renamed',
+      sourceText: 'x',
+      saved: [existing, other],
+    })
+    await act(async () => result.current.saveCurrent())
+
+    expect(repo.list).not.toHaveBeenCalled()
+    const update = vi.mocked(p.setSaved).mock.calls[0][0]
+    expect(typeof update).toBe('function')
+    const next = (update as (prev: SavedArticle[]) => SavedArticle[])([other, existing])
+    expect(next.map((a) => a.id)).toEqual(['saved:1', 'saved:2'])
+    expect(next[0].title).toBe('Renamed')
+  })
+
+  it('删除也只从目录里去掉这一条，不回读整库', async () => {
+    const other = article({ id: 'saved:2', updatedAt: '2026-10-01T00:00:00.000Z' })
+    const existing = article({ updatedAt: '2026-10-05T00:00:00.000Z' })
+    const { p, repo, result } = setup({ savedId: 'saved:1', saved: [existing, other] })
+    await act(async () => result.current.deleteSaved())
+
+    expect(repo.list).not.toHaveBeenCalled()
+    const update = vi.mocked(p.setSaved).mock.calls[0][0] as (prev: SavedArticle[]) => SavedArticle[]
+    expect(update([existing, other]).map((a) => a.id)).toEqual(['saved:2'])
+  })
+
   it('删掉保存后再存回去：复用 reuseId，不新建一个 id', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
     vi.spyOn(window, 'prompt')

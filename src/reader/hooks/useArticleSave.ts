@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, type MutableRefObject, type RefObject } from 'react'
 import type { ArticleOrigin } from '../../types/document'
 import type { ArticleRepoPort, SavedArticle } from '../../core/ports'
+import { applySavedPatch, type SavedListUpdate } from '../../core/savedList'
 import type { ReaderDoc } from './useReaderDoc'
 import { fingerprintOf } from './articleDocUtil'
 
@@ -21,7 +22,8 @@ export interface UseArticleSaveParams {
   setArticleBook: (v: string) => void
   articleOrigin: ArticleOrigin | undefined
   sourceText: string
-  setSaved: (v: SavedArticle[]) => void
+  /** 目录 state；可以整份替换，也可以传 updater 只改那一条（见 core/savedList）。 */
+  setSaved: (v: SavedListUpdate) => void
   savedFingerprintRef: MutableRefObject<string | null>
   createdAtRef: MutableRefObject<string | null>
   confirmDelSave: boolean
@@ -71,7 +73,9 @@ export function useArticleSave({
       title = window.prompt('给这篇文章起个名字', articleKey ?? '未命名') || '未命名'
     }
     // 覆盖保存必须把原来的建立时间带上：服务端 / IndexedDB 都靠它保留「新增日期」。
-    const createdAt = createdAtRef.current ?? undefined
+    // 新文章（还没有 savedId）在这里定下建立时间；老数据没有 createdAt 的留空，
+    // 由仓储沿用库里已有的 created_at（别拿「现在」盖掉真正的建立时间）。
+    const createdAt = createdAtRef.current ?? (savedId ? undefined : new Date().toISOString())
     const article: SavedArticle = {
       id,
       title: title || '未命名',
@@ -94,9 +98,9 @@ export function useArticleSave({
         article.text,
         article,
       )
-      const list = (await articles.current?.list()) ?? []
-      setSaved(list)
-      createdAtRef.current = list.find((x) => x.id === id)?.createdAt ?? createdAt ?? null
+      // 只把这一条并进目录：以前这里回读整个库（repo.list()），文章上千篇时保存一次要等全量。
+      setSaved((prev) => applySavedPatch(prev, { upsert: [article] }))
+      createdAtRef.current = article.createdAt ?? createdAt ?? null
       setSavedId(id)
       setArticleTitle(article.title)
       setArticleBook(article.book ?? '')
@@ -129,8 +133,7 @@ export function useArticleSave({
   const deleteSaved = useCallback(async () => {
     if (!savedId) return
     await articles.current?.remove(savedId)
-    const list = (await articles.current?.list()) ?? []
-    setSaved(list)
+    setSaved((prev) => applySavedPatch(prev, { remove: [savedId] }))
     setSavedId(null)
     savedFingerprintRef.current = null
     createdAtRef.current = null
@@ -159,7 +162,7 @@ export function useArticleSave({
     setArticleTitle(title)
     if (savedId && doc) {
       const id = savedId
-      await articles.current?.save({
+      const next: SavedArticle = {
         id,
         title,
         book: articleBook || undefined,
@@ -171,11 +174,12 @@ export function useArticleSave({
         ...(doc.golden ? { golden: doc.golden } : {}),
         createdAt: createdAtRef.current ?? undefined,
         updatedAt: new Date().toISOString(),
-      })
+      }
+      await articles.current?.save(next)
       savedFingerprintRef.current = fingerprintOf(title, articleBook, articleOrigin, sourceText, doc)
-      const list = (await articles.current?.list()) ?? []
-      setSaved(list)
-      createdAtRef.current = list.find((x) => x.id === id)?.createdAt ?? createdAtRef.current
+      // 同上：只并这一条，不再回读整库。
+      setSaved((prev) => applySavedPatch(prev, { upsert: [next] }))
+      createdAtRef.current = next.createdAt ?? createdAtRef.current
     }
     flash('已修改标题')
   }, [

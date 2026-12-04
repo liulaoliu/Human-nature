@@ -3,11 +3,13 @@ import { cleanText } from '../../core/cleaner'
 import { segment } from '../../core/segmenter'
 import { buildCleanupPrompt } from '../../core/analyzer'
 import type { ArticleRepoPort, SavedArticle } from '../../core/ports'
+import { applySavedPatch, type SavedListUpdate } from '../../core/savedList'
 import type { ArticleOrigin } from '../../types/document'
 
 export interface UseArticleImportParams {
   repo: RefObject<ArticleRepoPort | null>
-  setSaved: (list: SavedArticle[]) => void
+  /** 目录 state；导入只把新存的这几条并进去，不再回读整库。 */
+  setSaved: (v: SavedListUpdate) => void
   loadSaved: (a: SavedArticle) => void
   newBook: string
   pdfRange: string
@@ -75,7 +77,7 @@ export function useArticleImport({
       updatedAt: new Date().toISOString(),
     }
     await repo.current?.save(article)
-    setSaved((await repo.current?.list()) ?? [])
+    setSaved((prev) => applySavedPatch(prev, { upsert: [article] }))
     loadSaved(article)
     composeOrigin.current = 'paste'
     setComposing(false)
@@ -106,10 +108,11 @@ export function useArticleImport({
       return
     }
     const now = Date.now()
+    const added: SavedArticle[] = []
     for (let i = 0; i < list.length; i++) {
       const cleaned = cleanText(texts[i])
       const seg = segment(cleaned)
-      await repo.current?.save({
+      const article: SavedArticle = {
         id: `saved:${now}:${i}`,
         title: list[i].name.replace(/\.[^.]+$/, '') || `第 ${i + 1} 篇`,
         book: newBook.trim() || undefined,
@@ -119,9 +122,11 @@ export function useArticleImport({
         paragraphs: seg.paragraphs,
         sentences: seg.sentences,
         updatedAt: new Date().toISOString(),
-      })
+      }
+      await repo.current?.save(article)
+      added.push(article)
     }
-    setSaved((await repo.current?.list()) ?? [])
+    setSaved((prev) => applySavedPatch(prev, { upsert: added }))
     flash(`已导入 ${list.length} 篇`)
   }
 
@@ -158,10 +163,11 @@ export function useArticleImport({
       }
       const book = file.name.replace(/\.[^.]+$/, '')
       const now = Date.now()
+      const added: SavedArticle[] = []
       for (let i = 0; i < chapters.length; i++) {
         const cleaned = cleanText(chapters[i].text)
         const seg = segment(cleaned)
-        await repo.current?.save({
+        const article: SavedArticle = {
           id: `saved:${now}:${i}`,
           title: `${book} · ${chapters[i].title || `第 ${i + 1} 章`}`,
           book,
@@ -171,9 +177,11 @@ export function useArticleImport({
           paragraphs: seg.paragraphs,
           sentences: seg.sentences,
           updatedAt: new Date().toISOString(),
-        })
+        }
+        await repo.current?.save(article)
+        added.push(article)
       }
-      setSaved((await repo.current?.list()) ?? [])
+      setSaved((prev) => applySavedPatch(prev, { upsert: added }))
       flash(`已导入《${book}》共 ${chapters.length} 章`)
     } catch {
       flash('EPUB 解析失败')
