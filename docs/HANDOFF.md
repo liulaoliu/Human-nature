@@ -237,7 +237,9 @@ T4 全量兜底 / T5 词条段 46ms），每条都写了**量级阈值**和「�
 
 - 分支 `main`，**HEAD `818a27c` + 本轮两个提交，尚未 push**（起始点 `1eb68ca` 时领先 20 个）。
 - 无 schema 变化；没有新增 HTML 入口 / 路由。
-- 实时数据：**1,033 篇已保存文章 / 14 本书**（13 期 The Economist EPUB + 原来的 2016-09-10 期）。
+- 实时数据：**1,182 篇已保存文章 / 16 本书**（15 期 The Economist EPUB + 原来的 2016-09-10 期）。
+  2026-12-16 补导 `2026-12-05`（75 篇）与 `2026-12-12`（73 篇），命令
+  `npx vite-node tools/import-te-epub.mjs --issue=YYYY-MM-DD`（服务端 5173 需在跑）。
 - 服务：5173 是常驻 prod；开发用 `dev.cmd` / `npm run dev:5174`，不要把 dev 起在 5173。
   **注意：5173 上跑的还是旧进程，`/api/store/books` 会 404**，要用新接口得重启服务。
 - 门禁：`npm run gates` 全绿 —— **374 个测试文件 / 3212 passed / 5 skipped**，
