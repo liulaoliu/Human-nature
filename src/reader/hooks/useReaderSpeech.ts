@@ -26,9 +26,9 @@ export function useReaderSpeech({ doc, selectedId, ttsVoice, flash }: ReaderSpee
     voice: ttsVoice,
     onFallback: (reason) => {
       if (reason === 'server') {
-        flash('服务端语音连不上，已改用浏览器语音；可在音色里选「离线 · 本地语音」（需安装 Piper）')
+        flash('服务端语音连不上，已改用浏览器语音；可在音色里选「离线 · 本地语音」（Kokoro / Piper）')
       } else if (reason === 'local') {
-        flash('本地离线语音失败，已改用浏览器语音；请检查 Piper 是否可用')
+        flash('本地离线语音失败，已改用浏览器语音；请检查 Kokoro / Piper 模型是否可用')
       } else {
         flash('浏览器拦了自动播放，已改用浏览器语音（点一下页面再试）')
       }

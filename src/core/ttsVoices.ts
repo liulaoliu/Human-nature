@@ -110,9 +110,9 @@ export const TTS_ACCENTS: TtsAccent[] = [
 /** 扁平化的合法音色 id 集合。 */
 export const TTS_VOICE_IDS: Set<string> = new Set(TTS_ACCENTS.flatMap((a) => a.voices.map((v) => v.id)))
 
-/** 服务端探测到的离线引擎音色（SAPI / Linux Piper）。 */
+/** 服务端探测到的离线引擎音色（SAPI / Kokoro / Piper）。 */
 export interface TtsEngineVoice {
-  /** 形如 sapi:Microsoft Zira Desktop / local:piper-us-lessac */
+  /** 形如 sapi:Microsoft Zira Desktop / local:kokoro-us-heart / local:piper-us-lessac */
   id: string
   name: string
   gender?: string
@@ -123,9 +123,10 @@ export interface TtsEngineVoice {
 export interface TtsEngineInfo {
   sapi?: { available: boolean; voices: TtsEngineVoice[] }
   /**
-   * reason 是本机离线引擎的探测结论（服务端 `piperStatus()`）：
-   * ok / no-binary（没装 piper）/ no-voices-dir（装了但找不到模型目录）/ no-models（目录在、模型缺）。
-   * 前端只按 voices 决定显不显示这一组，reason 用于排障与「为什么这里没有离线音色」。
+   * reason 是本机离线引擎的探测结论（服务端 `localStatus()`）：
+   * ok（任一本机引擎有可用音色）/ no-package（没装 kokoro-js）/ no-model-dir（Kokoro 模型目录不在）/
+   * no-models（目录在、模型文件缺）/ no-binary（没装 piper）/ no-voices-dir（Piper 模型目录不在）。
+   * Kokoro 优先报告，其次 Piper；前端只按 voices 决定显不显示这一组，reason 用于排障。
    */
   local?: { available: boolean; voices: TtsEngineVoice[]; reason?: string }
 }

@@ -51,3 +51,5 @@ public/tts/
 
 # 本机离线 TTS（Piper 二进制 + 音色模型，约 350MB，不进仓库；装法见 README）
 .piper/
+# 本机离线 TTS（Kokoro int8 ONNX 模型，约 96MB，不进仓库；装法见 docs/TESTING.md §4）
+.kokoro/

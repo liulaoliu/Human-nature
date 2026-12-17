@@ -7,7 +7,16 @@ import {
   pickVoiceFor,
   planAttempts,
 } from './tts-core.mjs'
-import { piperStatus } from './tts-local.mjs'
+import {
+  KOKORO_VOICES,
+  PIPER_VOICES,
+  kokoroStatus,
+  listKokoroVoices,
+  listLocalVoices,
+  listPiperVoices,
+  localStatus,
+  piperStatus,
+} from './tts-local.mjs'
 
 describe('parseTarget', () => {
   it('Edge 音色', () => {
@@ -26,12 +35,14 @@ describe('parseTarget', () => {
     })
   })
 
-  it('本机离线音色只认 Piper 白名单', () => {
-    expect(parseTarget('local:piper-us-lessac')).toEqual({
-      engine: 'local',
-      voice: 'local:piper-us-lessac',
-      ext: 'wav',
-    })
+  it('本机离线音色只认 Kokoro / Piper 白名单', () => {
+    for (const voice of [...KOKORO_VOICES, ...PIPER_VOICES]) {
+      expect(parseTarget(voice.id)).toEqual({
+        engine: 'local',
+        voice: voice.id,
+        ext: 'wav',
+      })
+    }
     // 已删除的旧本地音色 id 必须回落到 Edge，不能再悄悄拿去跑命令行。
     expect(parseTarget('local:en-gb-x-rp+f3')).toEqual({
       engine: 'edge',
@@ -91,14 +102,14 @@ describe('edgeProxyFromEnv', () => {
   })
 })
 
-describe('localFallbackTargets：Edge 挂了时的 Piper 兜底候选', () => {
+describe('localFallbackTargets：Edge 挂了时的本地兜底候选（Kokoro → Piper）', () => {
   it('对任意 Edge 音色都不抛异常，返回的都是合法 local 目标', () => {
-    // 回归：这里曾经调用一个根本没导入的 `listPiperVoices`（实际导出叫 `listLocalVoices`），
-    // ReferenceError 被外层 catch 成一个 502 "tts failed: listPiperVoices is not defined"，
-    // 页面里点任意一句都读不出声。这条用例只需保证「不炸 + 形状对」。
+    // 回归：兜底解析里的笔误曾让任意 TTS 请求变成 502；这条用例钉住「不炸 + 形状对」。
     for (const voice of ['en-US-AriaNeural', 'en-GB-RyanNeural', 'en-AU-NatashaNeural']) {
       const targets = localFallbackTargets(voice)
       expect(Array.isArray(targets)).toBe(true)
+      expect(targets.length).toBeLessThanOrEqual(2) // 每种本地引擎最多一个候选
+      expect(new Set(targets.map((t) => t.voice)).size).toBe(targets.length)
       for (const t of targets) {
         expect(t.engine).toBe('local')
         expect(t.ext).toBe('wav')
@@ -109,10 +120,11 @@ describe('localFallbackTargets：Edge 挂了时的 Piper 兜底候选', () => {
     }
   })
 
-  it('没装 Piper 时返回空数组（交给浏览器语音），而不是抛错', () => {
-    // 本机装没装 Piper 都有可能，这里只钉住「要么空数组、要么合法候选」这个契约
+  it('没装任何本地引擎时返回空数组（交给浏览器语音），而不是抛错', () => {
+    // 本机装没装模型都有可能，这里只钉住「要么空数组、要么合法候选」这个契约
     const targets = localFallbackTargets('en-US-AriaNeural')
-    expect(targets.length === 0 || targets.length === 1).toBe(true)
+    const expected = Number(listKokoroVoices().length > 0) + Number(listPiperVoices().length > 0)
+    expect(targets.length).toBe(expected)
   })
 })
 
@@ -143,17 +155,19 @@ describe('planAttempts：降级期不能把兜底一起跳过', () => {
   })
 })
 
-describe('piperStatus：离线引擎为什么不可用', () => {
-  it('只会返回四种结论之一，且不抛异常', () => {
-    // 回归：本机（Windows）没装 Piper 时，下拉里那组「离线 · 本地语音」直接消失，
+describe('piperStatus / kokoroStatus / localStatus：离线引擎为什么不可用', () => {
+  it('只会返回约定的结论之一，且不抛异常', () => {
+    // 回归：没装离线引擎时，下拉里那组「离线 · 本地语音」直接消失，
     // 界面上看不出到底是「没装」「没模型」还是「路径没找对」。把结论暴露出来。
-    const status = piperStatus()
-    expect(['ok', 'no-binary', 'no-voices-dir', 'no-models']).toContain(status)
+    expect(['ok', 'no-binary', 'no-voices-dir', 'no-models']).toContain(piperStatus())
+    expect(['ok', 'no-package', 'no-model-dir', 'no-models']).toContain(kokoroStatus())
+    expect(typeof localStatus()).toBe('string')
+    expect(localStatus().length).toBeGreaterThan(0)
   })
 
   it('ok 与「有音色」必须一致（不能一边说 ok 一边空列表）', () => {
-    const status = piperStatus()
-    const hasVoices = localFallbackTargets('en-US-AriaNeural').length > 0
-    expect(status === 'ok').toBe(hasVoices)
+    expect(piperStatus() === 'ok').toBe(listPiperVoices().length > 0)
+    expect(kokoroStatus() === 'ok').toBe(listKokoroVoices().length > 0)
+    expect(localStatus() === 'ok').toBe(listLocalVoices().length > 0)
   })
 })

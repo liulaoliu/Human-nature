@@ -305,9 +305,10 @@
 | 速读悬浮释义 | 速读里悬浮已收录的词 | 显示释义；未开「选词模式」时点词有提示（不是静默） |
 | 语言点自动收藏 | 跑一次「语言点」AI 任务并粘回 → 刷新 | 侧栏「语言点」页签出现词组/习语/用法；删掉一条后刷新**不会**自己回来 |
 | IndexedDB 持久化 | 加几个生词 → 刷新 → 换文章再回来 | 词库在；来源文章/句子正确 |
-| 离线 TTS（Piper） | Linux：跑 `./tools/install-piper.sh`；Windows：`piper.exe` 放 `%LOCALAPPDATA%\piper\`、模型放 `%LOCALAPPDATA%\piper\voices\`（或 `PIPER_BIN` / `PIPER_VOICES_DIR` 指定）→ 重启服务 → 刷新 → 音色选「离线 · 本地语音」里的 Piper → 读本句。装完先看 `GET /api/tts/engines` 的 `local.reason` 是不是 `ok` | 有声、不联网、明显比系统机器人音自然；无逐词高亮可接受（点词会退化为「截取该词到句尾」播放，不整句重来）；切回 Edge 后恢复 |
-| Piper 失败 → 浏览器语音 | 临时把模型目录改空（`PIPER_VOICES_DIR=/tmp/empty` 重启）→ 手动选 Piper 音色 → 读本句 | 退回浏览器语音，不报 502 |
-| TTS 自动兜底 | 让 Edge 不可用（断网 / 代理坏）→ 读本句 | 仍出声（先 Piper，再浏览器语音）；约 20 秒后自动回头重试 Edge |
+| 离线 TTS（Kokoro） | `npm install` 后跑 `./tools/install-kokoro.sh`；Windows 跑 `powershell -ExecutionPolicy Bypass -File tools\install-kokoro.ps1`（HF 直连失败加 `-Proxy http://127.0.0.1:7897` 走 Clash Verge），模型默认落到 `<repo>/.kokoro/model`（也可用 `KOKORO_MODEL_DIR` 指定；`voices/*.bin` 随 `kokoro-js` 包）→ 重启服务 → 刷新 → 音色选「离线 · 本地语音」里的 Kokoro → 读本句。装完先看 `GET /api/tts/engines` 的 `local.reason` 是否 `ok`，以及 `voices` 里有没有 `local:kokoro-*` | 有声、不联网、比 Piper 自然；无逐词高亮可接受（点词退化为「截取该词到句尾」播放，不整句重来）；切回 Edge 后恢复 |
+| 离线 TTS（Piper，旧引擎） | Linux：跑 `./tools/install-piper.sh`；Windows：`piper.exe` 放 `%LOCALAPPDATA%\piper\`、模型放 `%LOCALAPPDATA%\piper\voices\`（或 `PIPER_BIN` / `PIPER_VOICES_DIR` 指定）→ 重启服务 → 刷新 → 音色选「离线 · 本地语音」里的 Piper → 读本句。装完先看 `GET /api/tts/engines` 的 `local.reason` 是不是 `ok` | 有声、不联网、明显比系统机器人音自然；无逐词高亮可接受；切回 Edge 后恢复 |
+| 本地引擎失败 → 浏览器语音 | 临时改空模型目录（Kokoro：`KOKORO_MODEL_DIR=/tmp/empty`；Piper：`PIPER_VOICES_DIR=/tmp/empty`，另一引擎也临时不可用）重启 → 刷新 → 手动选对应离线音色 → 读本句 | 退回浏览器语音，不报 502；控制台提示本地离线语音失败 |
+| TTS 自动兜底 | 让 Edge 不可用（断网 / 代理坏）→ 读本句 | 仍出声（依次尝试 Kokoro → Piper → 浏览器语音）；约 20 秒后自动回头重试 Edge（本地引擎失败各自冷却 60 秒） |
 | Chromium 浏览器语音兜底 | 装 `speech-dispatcher` 后重启 Chromium → 停服务 → 读本句 | 浏览器语音有声；控制台无 `speechSynthesis` 报错 |
 | SQLite 主存 / 迁移 | 先在有旧 IndexedDB 数据的浏览器打开新版 → 刷新 → 查 `data/xueba.db` | 词库/文章迁到 SQLite；刷新后仍是同一份；停服务后页面仍能读 IndexedDB 兜底 |
 | SQLite 导出 | 浏览器打开 `http://localhost:5173/api/store/db` 或 `/api/store/export?download=1` | 下载 `.db` / JSON；`sqlite3 data/xueba.db '.tables'` 能看到 `vocab`、`articles`、`words`、`article_sentences`、`lang_points` |
@@ -1002,4 +1003,15 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     `drillReason` 的 `parked` 分支会把锤炼顶掉，卡停一下直接跳过补考推进。
     规矩：只有已落库（`judge` 返回 true）才启动计时；重学押后通过锤炼后由主 hook 立即落库推进
     （不留停留）。计时必须在 reset / 卸载 / `active=false` 时清掉，避免旧定时器推进新卡。
+
+87. **Kokoro 离线模型不进仓库、也不进前端 bundle**（2026-12-17）。`kokoro-js` 只允许在
+    `tools/tts-local.mjs` 里按需 `import('kokoro-js')`；模型文件（`model_quantized.onnx` 约 92MB）
+    放 `<repo>/.kokoro/model`（gitignore；或 `KOKORO_MODEL_DIR`），布局必须是 Hugging Face 的
+    `config.json` / `tokenizer.json` / `tokenizer_config.json` / `onnx/model_quantized.onnx`。
+    服务端用 `KokoroTTS.from_pretrained(localDir, { dtype: 'q8', device: 'cpu' })`，模型实例全局复用、
+    合成串行排队（并发跑 ONNX 在 16GB 机器上会吃爆内存）；本地路径传 `from_pretrained` 时统一用 `/`，
+    免得 Windows 反斜杠被当 URL 处理。模型没装时 `/api/tts/engines` 的 `local.reason` 给出
+    `no-model-dir` / `no-models`，不能让它影响 Piper 或 Edge。降级链是 **Edge → Kokoro → Piper → 浏览器**；
+    每种本地引擎各自 60 秒冷却（只记一个 `localDownUntil` 会让 Kokoro 失败后把 Piper 也一起禁掉），
+    手动选本地音色失败时不跨引擎重试。
 
