@@ -814,6 +814,7 @@ curl http://127.0.0.1:5173/api/store/learning
 - 词库自动补全只走 `core/libraryAutoFill.ts`，React 里只有一个 effect 调它，依赖不放 `library`。
 - 日期键只认 `core/activity.ts` 的 `dayKeyLocal` / `calendarDayKey`；事件里已落 `day`，服务端不另算日期。
 - 不要再引入 espeak；TTS 链是 Edge → Kokoro → Piper → 浏览器 `speechSynthesis`。
+- Kokoro 在 Windows 默认尝试 DirectML（`tools/kokoro-dml.mjs` 改写缓存到 `.kokoro/dml-model`，失败自动回退 CPU；`KOKORO_DEVICE=cpu` 强制 CPU）；服务启动后的 `warmKokoro()` 预热别删，否则首次朗读会等模型加载 + DirectML 内核编译。
 - 新 schema 迁移前自动整库备份；`sqliteStore.js` 698 行、`sqliteLearning.js` 626 行，
   接近 800 行门禁，新增存储逻辑优先拆 `server/sqlite*.js`。
 - 提交前跑 `npm run gates`；上帝文件基线只准往下调。

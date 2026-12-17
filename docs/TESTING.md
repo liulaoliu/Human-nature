@@ -305,7 +305,7 @@
 | 速读悬浮释义 | 速读里悬浮已收录的词 | 显示释义；未开「选词模式」时点词有提示（不是静默） |
 | 语言点自动收藏 | 跑一次「语言点」AI 任务并粘回 → 刷新 | 侧栏「语言点」页签出现词组/习语/用法；删掉一条后刷新**不会**自己回来 |
 | IndexedDB 持久化 | 加几个生词 → 刷新 → 换文章再回来 | 词库在；来源文章/句子正确 |
-| 离线 TTS（Kokoro） | `npm install` 后跑 `./tools/install-kokoro.sh`；Windows 跑 `powershell -ExecutionPolicy Bypass -File tools\install-kokoro.ps1`（HF 直连失败加 `-Proxy http://127.0.0.1:7897` 走 Clash Verge），模型默认落到 `<repo>/.kokoro/model`（也可用 `KOKORO_MODEL_DIR` 指定；`voices/*.bin` 随 `kokoro-js` 包）→ 重启服务 → 刷新 → 音色选「离线 · 本地语音」里的 Kokoro → 读本句。装完先看 `GET /api/tts/engines` 的 `local.reason` 是否 `ok`，以及 `voices` 里有没有 `local:kokoro-*` | 有声、不联网、比 Piper 自然；无逐词高亮可接受（点词退化为「截取该词到句尾」播放，不整句重来）；切回 Edge 后恢复 |
+| 离线 TTS（Kokoro） | `npm install` 后跑 `./tools/install-kokoro.sh`；Windows 跑 `powershell -ExecutionPolicy Bypass -File tools\install-kokoro.ps1`（HF 直连失败加 `-Proxy http://127.0.0.1:7897` 走 Clash Verge），模型默认落到 `<repo>/.kokoro/model`（也可用 `KOKORO_MODEL_DIR` 指定；`voices/*.bin` 随 `kokoro-js` 包）→ 重启服务 → 刷新 → 音色选「离线 · 本地语音」里的 Kokoro → 读本句。装完先看 `GET /api/tts/engines` 的 `local.reason` 是否 `ok`，以及 `voices` 里有没有 `local:kokoro-*`；Windows 有 GPU 时看服务启动日志出现 `[tts] Kokoro 使用 DirectML 加速`，首次读本句应接近 Piper（本机 5 秒句子约 1.8 秒，短句约 0.8 秒；无 GPU/驱动不支持会自动回退 CPU，可用 `KOKORO_DEVICE=cpu` 强制对比） | 有声、不联网、比 Piper 自然；无逐词高亮可接受（点词退化为「截取该词到句尾」播放，不整句重来）；切回 Edge 后恢复 |
 | 离线 TTS（Piper，旧引擎） | Linux：跑 `./tools/install-piper.sh`；Windows：`piper.exe` 放 `%LOCALAPPDATA%\piper\`、模型放 `%LOCALAPPDATA%\piper\voices\`（或 `PIPER_BIN` / `PIPER_VOICES_DIR` 指定）→ 重启服务 → 刷新 → 音色选「离线 · 本地语音」里的 Piper → 读本句。装完先看 `GET /api/tts/engines` 的 `local.reason` 是不是 `ok` | 有声、不联网、明显比系统机器人音自然；无逐词高亮可接受；切回 Edge 后恢复 |
 | 本地引擎失败 → 浏览器语音 | 临时改空模型目录（Kokoro：`KOKORO_MODEL_DIR=/tmp/empty`；Piper：`PIPER_VOICES_DIR=/tmp/empty`，另一引擎也临时不可用）重启 → 刷新 → 手动选对应离线音色 → 读本句 | 退回浏览器语音，不报 502；控制台提示本地离线语音失败 |
 | TTS 自动兜底 | 让 Edge 不可用（断网 / 代理坏）→ 读本句 | 仍出声（依次尝试 Kokoro → Piper → 浏览器语音）；约 20 秒后自动回头重试 Edge（本地引擎失败各自冷却 60 秒） |
@@ -1008,10 +1008,22 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     `tools/tts-local.mjs` 里按需 `import('kokoro-js')`；模型文件（`model_quantized.onnx` 约 92MB）
     放 `<repo>/.kokoro/model`（gitignore；或 `KOKORO_MODEL_DIR`），布局必须是 Hugging Face 的
     `config.json` / `tokenizer.json` / `tokenizer_config.json` / `onnx/model_quantized.onnx`。
-    服务端用 `KokoroTTS.from_pretrained(localDir, { dtype: 'q8', device: 'cpu' })`，模型实例全局复用、
+    服务端用 `KokoroTTS.from_pretrained(localDir, { dtype: 'q8', device })`，模型实例全局复用、
     合成串行排队（并发跑 ONNX 在 16GB 机器上会吃爆内存）；本地路径传 `from_pretrained` 时统一用 `/`，
     免得 Windows 反斜杠被当 URL 处理。模型没装时 `/api/tts/engines` 的 `local.reason` 给出
     `no-model-dir` / `no-models`，不能让它影响 Piper 或 Edge。降级链是 **Edge → Kokoro → Piper → 浏览器**；
     每种本地引擎各自 60 秒冷却（只记一个 `localDownUntil` 会让 Kokoro 失败后把 Piper 也一起禁掉），
     手动选本地音色失败时不跨引擎重试。
+
+88. **Kokoro 在 CPU 上比 Piper 慢数倍，Windows 要走 DirectML + 启动预热**（2026-12-17）。
+    实测本机 Ryzen 7 1700：Kokoro CPU 合成 5.4 秒的句子约 9 秒（RTF≈1.7），Piper 约 1.2 秒；
+    官方 int8 ONNX 直接用 `device:'dml'` 会在 `/encoder/.../ConvTranspose` 报 `80070057`
+    （DirectML 不支持那几个 group=512/1090 的 depthwise ConvTranspose）。`tools/kokoro-dml.mjs`
+    把这类 stride=2/kernel=3/pad=1/out_pad=1 的节点改写成等价基础算子，**CPU 输出逐位一致**，
+    DirectML 后同句约 1.8 秒（短句约 0.8 秒）；改写模型缓存在 `.kokoro/dml-model`，不要提交。
+    两个坑：① DirectML 首次推理会编译内核，约多花 1~2 秒——必须在 `appServer.ts` 启动后
+    后台 `warmKokoro()`，否则第一次点朗读仍会明显卡；`KOKORO_WARMUP=0` 可关闭，测试环境
+    Vite 插件里已用 `VITEST` 跳过预热，别让 vitest 去加载 92MB 模型。② DML 初始化/预热失败
+    必须自动回退 CPU（无 GPU、驱动不支持的机器），`KOKORO_DEVICE=cpu` 可强制 CPU 做对比；
+    不要因为没有 GPU 就让 Kokoro 整体不可用。
 

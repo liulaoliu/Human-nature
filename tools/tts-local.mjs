@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pickKokoroDevice, prepareKokoroDmlModelDir } from './kokoro-dml.mjs'
 
 /**
  * TTS 的本机离线引擎：Windows 系统语音（SAPI）、Kokoro（ONNX）与 Piper。
@@ -348,6 +349,27 @@ export function listKokoroVoices() {
 let kokoroTts = null
 let kokoroLoading = null
 let kokoroQueue = Promise.resolve()
+let kokoroDeviceUsed = null
+let kokoroWarmPromise = null
+
+/** DirectML 改写模型缓存目录（默认 `.kokoro/dml-model`，已 gitignore）。 */
+function kokoroDmlDir() {
+  const env = process.env.KOKORO_DML_MODEL_DIR?.trim()
+  return env || join(REPO_KOKORO_DIR, 'dml-model')
+}
+
+async function loadKokoroOnDevice(device) {
+  const { KokoroTTS } = await import('kokoro-js')
+  const sourceDir = kokoroModelDir()
+  const modelDir = device === 'dml' ? prepareKokoroDmlModelDir(sourceDir, kokoroDmlDir()).dir : sourceDir
+  const modelPath = modelDir.replace(/\\/g, '/')
+  return KokoroTTS.from_pretrained(modelPath, { dtype: 'q8', device })
+}
+
+async function warmupKokoroTts(tts) {
+  const audio = await tts.generate('Hi.', { voice: 'af_heart' })
+  if (Buffer.from(audio.toWav()).length <= 44) throw new Error('kokoro warmup produced empty audio')
+}
 
 async function loadKokoro() {
   if (kokoroTts) return kokoroTts
@@ -355,10 +377,23 @@ async function loadKokoro() {
     kokoroLoading = (async () => {
       const status = kokoroStatus()
       if (status !== 'ok') throw new Error(`kokoro not ready: ${status}`)
-      const { KokoroTTS } = await import('kokoro-js')
-      const modelPath = kokoroModelDir().replace(/\\/g, '/')
-      const tts = await KokoroTTS.from_pretrained(modelPath, { dtype: 'q8', device: 'cpu' })
+      if (pickKokoroDevice() === 'dml') {
+        try {
+          const tts = await loadKokoroOnDevice('dml')
+          // DirectML 首次推理要编译内核；顺便把图/驱动不兼容在预热阶段暴露出来。
+          // 失败（无 GPU / 驱动 / 模型版本不对）就回退 CPU，不影响其他逻辑。
+          await warmupKokoroTts(tts)
+          kokoroTts = tts
+          kokoroDeviceUsed = 'dml'
+          console.info('[tts] Kokoro 使用 DirectML 加速')
+          return tts
+        } catch (e) {
+          console.warn(`[tts] Kokoro DirectML 不可用，回退 CPU：${e && e.message ? e.message : e}`)
+        }
+      }
+      const tts = await loadKokoroOnDevice('cpu')
       kokoroTts = tts
+      kokoroDeviceUsed = 'cpu'
       return tts
     })().catch((e) => {
       kokoroLoading = null
@@ -366,6 +401,30 @@ async function loadKokoro() {
     })
   }
   return kokoroLoading
+}
+
+/**
+ * 服务启动后预热 Kokoro（加载模型 + 初始化 espeak/推理内核）。
+ * DirectML 首次推理本来要现编译，预热过第一次点击就不用再等几秒。
+ * `KOKORO_DEVICE=cpu` 可强制 CPU；默认 Windows 尝试 DirectML，失败自动回退。
+ */
+export function warmKokoro() {
+  if (kokoroStatus() !== 'ok') return Promise.resolve(false)
+  if (kokoroWarmPromise) return kokoroWarmPromise
+  kokoroWarmPromise = (async () => {
+    const tts = await loadKokoro()
+    if (kokoroDeviceUsed !== 'dml') {
+      const job = kokoroQueue.then(() => warmupKokoroTts(tts))
+      kokoroQueue = job.catch(() => {})
+      await job
+    }
+    return true
+  })().catch((e) => {
+    kokoroWarmPromise = null
+    console.warn(`[tts] Kokoro 预热失败：${e && e.message ? e.message : e}`)
+    return false
+  })
+  return kokoroWarmPromise
 }
 
 /**
