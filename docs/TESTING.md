@@ -305,7 +305,7 @@
 | 速读悬浮释义 | 速读里悬浮已收录的词 | 显示释义；未开「选词模式」时点词有提示（不是静默） |
 | 语言点自动收藏 | 跑一次「语言点」AI 任务并粘回 → 刷新 | 侧栏「语言点」页签出现词组/习语/用法；删掉一条后刷新**不会**自己回来 |
 | IndexedDB 持久化 | 加几个生词 → 刷新 → 换文章再回来 | 词库在；来源文章/句子正确 |
-| 离线 TTS（Kokoro） | `npm install` 后跑 `./tools/install-kokoro.sh`；Windows 跑 `powershell -ExecutionPolicy Bypass -File tools\install-kokoro.ps1`（HF 直连失败加 `-Proxy http://127.0.0.1:7897` 走 Clash Verge），模型默认落到 `<repo>/.kokoro/model`（也可用 `KOKORO_MODEL_DIR` 指定；`voices/*.bin` 随 `kokoro-js` 包）→ 重启服务 → 刷新 → 音色选「离线 · 本地语音」里的 Kokoro → 读本句。装完先看 `GET /api/tts/engines` 的 `local.reason` 是否 `ok`，以及 `voices` 里有没有 `local:kokoro-*`；Windows 有 GPU 时看服务启动日志出现 `[tts] Kokoro 使用 DirectML 加速`，首次读本句应接近 Piper（本机 5 秒句子约 1.8 秒，短句约 0.8 秒；无 GPU/驱动不支持会自动回退 CPU，可用 `KOKORO_DEVICE=cpu` 强制对比） | 有声、不联网、比 Piper 自然；无逐词高亮可接受（点词退化为「截取该词到句尾」播放，不整句重来）；切回 Edge 后恢复 |
+| 离线 TTS（Kokoro） | `npm install` 后跑 `./tools/install-kokoro.sh`；Windows 跑 `powershell -ExecutionPolicy Bypass -File tools\install-kokoro.ps1`（HF 直连失败加 `-Proxy http://127.0.0.1:7897` 走 Clash Verge），模型默认落到 `<repo>/.kokoro/model`（也可用 `KOKORO_MODEL_DIR` 指定；`voices/*.bin` 随 `kokoro-js` 包）→ 重启服务 → 刷新 → 音色选「离线 · 本地语音」里的 Kokoro → 读本句。装完先看 `GET /api/tts/engines` 的 `local.reason` 是否 `ok`，以及 `voices` 里有没有 `local:kokoro-*`；Windows 有 GPU 时看服务启动日志出现 `[tts] Kokoro 使用 DirectML 加速`，首次读本句应接近 Piper（本机 5 秒句子约 1.8 秒，短句约 0.8 秒；无 GPU/驱动不支持会自动回退 CPU，可用 `KOKORO_DEVICE=cpu` 强制对比；改过 `.kokoro/dml-model` 补丁版本后首次会重建缓存） | 有声、不联网、比 Piper 自然；DML 与 CPU 听感一致、无高频金属声；无逐词高亮可接受（点词退化为「截取该词到句尾」播放，不整句重来）；切回 Edge 后恢复 |
 | 离线 TTS（Piper，旧引擎） | Linux：跑 `./tools/install-piper.sh`；Windows：`piper.exe` 放 `%LOCALAPPDATA%\piper\`、模型放 `%LOCALAPPDATA%\piper\voices\`（或 `PIPER_BIN` / `PIPER_VOICES_DIR` 指定）→ 重启服务 → 刷新 → 音色选「离线 · 本地语音」里的 Piper → 读本句。装完先看 `GET /api/tts/engines` 的 `local.reason` 是不是 `ok` | 有声、不联网、明显比系统机器人音自然；无逐词高亮可接受；切回 Edge 后恢复 |
 | 本地引擎失败 → 浏览器语音 | 临时改空模型目录（Kokoro：`KOKORO_MODEL_DIR=/tmp/empty`；Piper：`PIPER_VOICES_DIR=/tmp/empty`，另一引擎也临时不可用）重启 → 刷新 → 手动选对应离线音色 → 读本句 | 退回浏览器语音，不报 502；控制台提示本地离线语音失败 |
 | TTS 自动兜底 | 让 Edge 不可用（断网 / 代理坏）→ 读本句 | 仍出声（依次尝试 Kokoro → Piper → 浏览器语音）；约 20 秒后自动回头重试 Edge（本地引擎失败各自冷却 60 秒） |
@@ -1026,4 +1026,20 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     Vite 插件里已用 `VITEST` 跳过预热，别让 vitest 去加载 92MB 模型。② DML 初始化/预热失败
     必须自动回退 CPU（无 GPU、驱动不支持的机器），`KOKORO_DEVICE=cpu` 可强制 CPU 做对比；
     不要因为没有 GPU 就让 Kokoro 整体不可用。
+
+89. **Kokoro DirectML 的「金属声」是 STFT 相位支路数值不稳定，不是 int8 量化错算**（2026-12-17）。
+    症状：CPU 输出正常，DML 输出高频能量翻倍（同句 6kHz 以上能量占比约 0.09 vs CPU 0.044），
+    听起来刺耳、发金属；换成 fp16 / 本地转 fp32 权重在 DML 上同样出现，因此不能归因于量化。
+    定位：DML 与 CPU 的 `STFT` 算子本身误差仅约 `1.6e-7` RMS；问题来自上游激励信号的微小数值差，
+    到手工 atan2 的 `Pow → Div → Atan → Greater/Where` 链后被放大——DC/Nyquist 等频点虚部理论为 0，
+    CPU 与 DML 的浮点噪声符号相反，`Greater(imag, 0)` 选到相反象限，相位在 ±π 间整圈翻转（2π），
+    再被下游噪声卷积放大成高频金属声。图级修复在 `tools/kokoro-dml.mjs`：先给 `Greater` 的虚部加
+    微小正偏置（`imag > -0.001` 即走正侧），并把幅度 `< 0.005` 的近静音频点相位归零；同步升
+    `KOKORO_DML_PATCH_VERSION` 让 `.kokoro/dml-model` 重建。验证口径：固定 feeds 跑 CPU vs DML，
+    看最终波形 6kHz 以上能量占比/谱平坦度是否回到 CPU 量级，不能只看中间相位；补丁后本机 DML
+    三项实测高频占比分别 0.042/0.033/0.013，与 CPU 的 0.048/0.037/0.014 一致，合成仍约 1–2 秒。
+    排查时不要把中间张量相对误差直接当根因，先分清「算子算错」还是「上游微差穿过不连续分支」。
+    别忘旧音频缓存：服务端 Kokoro 缓存 key 要带 `LOCAL_TTS_CACHE_VERSION`（`tools/tts-core.mjs`），
+    前端 `/api/tts` URL 带 `TTS_AUDIO_REV`（`src/adapters/ttsCache.ts`，两处同步 +1），响应头对本地
+    wav 返回 `Cache-Control: no-store`；否则磁盘旧 wav 或浏览器 7 天缓存会继续放旧的金属声。
 

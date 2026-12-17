@@ -61,6 +61,11 @@ const MAX_CONCURRENT = 2
 const SYNTH_TIMEOUT_MS = 20000
 const RETRIES = 1
 const MAX_CACHE_FILES = 800
+/**
+ * 离线 Kokoro 语音缓存代数：模型、推理补丁或后处理只要可能改变听感就 +1。
+ * 旧缓存（例如 DirectML 金属声版本生成的 wav）因此不会再被命中。
+ */
+export const LOCAL_TTS_CACHE_VERSION = 2
 /** Edge 失败后先走本地引擎多久，再回头重试 Edge。 */
 const EDGE_RETRY_MS = 20000
 /** 本地离线引擎（Kokoro / Piper）失败后先降级多久，再回头重试。 */
@@ -210,6 +215,13 @@ function targetConfig(target) {
   return target.engine === 'local' ? LOCAL_VOICE_MAP.get(target.voice) || null : null
 }
 
+/** 缓存文件 key；Kokoro 带上合成代数，避免旧版音频继续命中。 */
+export function ttsCacheKey(text, target, version = LOCAL_TTS_CACHE_VERSION) {
+  const parts = [target.engine, target.voice, text]
+  if (targetConfig(target)?.kind === 'kokoro') parts.push(`kokoro-v${version}`)
+  return createHash('sha1').update(parts.join('\n')).digest('hex')
+}
+
 /** 手动选了 Kokoro / Piper 但失败时不再换另一个引擎，直接让前端退回浏览器语音。 */
 function fallbackTargets(target) {
   return target.engine === 'edge' ? localFallbackTargets(target.voice) : []
@@ -224,7 +236,7 @@ function targetDownUntil(target) {
 }
 
 function fallbackFileFor(target, file) {
-  if (target.engine === 'edge') return `${file}.local.wav`
+  if (target.engine === 'edge') return `${file}.local.v${LOCAL_TTS_CACHE_VERSION}.wav`
   const v = targetConfig(target)
   return v?.kind === 'piper' || v?.kind === 'kokoro' ? `${file}.fallback.wav` : null
 }
@@ -459,7 +471,7 @@ export async function handleTts(req, res, { cacheDir }) {
   if (!text) return bad(res, 400, 'missing text')
   if (text.length > MAX_TEXT) return bad(res, 413, 'text too long')
 
-  const key = createHash('sha1').update(`${target.engine}\n${target.voice}\n${text}`).digest('hex')
+  const key = ttsCacheKey(text, target)
   const file = join(cacheDir, `${key}.${target.ext}`)
 
   // 只查缓存、不合成（增量预生成用来找「缺哪几句」）
@@ -498,7 +510,10 @@ export async function handleTts(req, res, { cacheDir }) {
     res.statusCode = 200
     res.setHeader('Content-Type', out.ext === 'wav' ? 'audio/wav' : 'audio/mpeg')
     res.setHeader('Content-Length', st.size)
-    res.setHeader('Cache-Control', 'public, max-age=604800')
+    // 浏览器别长期缓存 /api/tts：本地语音升级/换模型后旧音频会立刻过期，服务端自己有磁盘缓存。
+    // Edge 真在线返回 mp3 时保留 7 天缓存；降级出的本地 wav 一律 no-store。
+    const cacheInBrowser = target.engine === 'edge' && out.ext === 'mp3'
+    res.setHeader('Cache-Control', cacheInBrowser ? 'public, max-age=604800' : 'no-store')
     if (req.method === 'HEAD') {
       res.end()
       return true

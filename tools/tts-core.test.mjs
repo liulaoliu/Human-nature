@@ -1,11 +1,14 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  LOCAL_TTS_CACHE_VERSION,
   edgeLangFor,
   edgeProxyFromEnv,
   localFallbackTargets,
   parseTarget,
   pickVoiceFor,
   planAttempts,
+  ttsCacheKey,
 } from './tts-core.mjs'
 import {
   KOKORO_VOICES,
@@ -57,6 +60,27 @@ describe('parseTarget', () => {
     expect(parseTarget('local:')).toEqual(fallback)
     expect(parseTarget('')).toEqual(fallback)
     expect(parseTarget(null)).toEqual(fallback)
+  })
+})
+
+describe('ttsCacheKey：Kokoro 合成算法升级要让旧缓存失效', () => {
+  const kokoro = parseTarget('local:kokoro-us-heart')
+  const piper = parseTarget('local:piper-us-lessac')
+  const edge = parseTarget('en-US-AriaNeural')
+
+  it('同一音色/文本稳定；换文本或音色不撞 key；缓存代数变化要换 key', () => {
+    expect(LOCAL_TTS_CACHE_VERSION).toBeGreaterThanOrEqual(2)
+    expect(ttsCacheKey('Hello', kokoro)).toBe(ttsCacheKey('Hello', kokoro))
+    expect(ttsCacheKey('Hello', kokoro)).not.toBe(ttsCacheKey('Bye', kokoro))
+    expect(ttsCacheKey('Hello', kokoro)).not.toBe(ttsCacheKey('Hello', kokoro, LOCAL_TTS_CACHE_VERSION - 1))
+    // Piper / Edge 不受 Kokoro 代数影响，沿用原 key 口径。
+    expect(ttsCacheKey('Hello', piper, 1)).toBe(ttsCacheKey('Hello', piper, 2))
+    expect(ttsCacheKey('Hello', edge, 1)).toBe(ttsCacheKey('Hello', edge, 2))
+  })
+
+  it('前端音频 URL 的 TTS_AUDIO_REV 与服务端 LOCAL_TTS_CACHE_VERSION 同步', () => {
+    const src = readFileSync(new URL('../src/adapters/ttsCache.ts', import.meta.url), 'utf8')
+    expect(src).toContain(`export const TTS_AUDIO_REV = '${LOCAL_TTS_CACHE_VERSION}'`)
   })
 })
 

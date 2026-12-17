@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { ttsAudioUrl } from '../../adapters/ttsCache'
 
 export interface PregenState {
   done: number
@@ -73,10 +74,9 @@ export function usePregenerate({ sentences, voice }: UsePregenerateParams) {
           if (i >= list.length) return
           let cached = false
           try {
-            const r = await fetch(
-              `/api/tts?check=1&voice=${encodeURIComponent(v)}&text=${encodeURIComponent(list[i])}`,
-              { signal: ac.signal },
-            )
+            const r = await fetch(ttsAudioUrl(v, list[i], { check: true }), {
+              signal: ac.signal,
+            })
             const j = r.ok ? await r.json() : null
             cached = !!(j && j.cached)
           } catch {
@@ -106,7 +106,7 @@ export function usePregenerate({ sentences, voice }: UsePregenerateParams) {
           const idx = next++
           if (idx >= missing.length) return
           try {
-            await fetch(`/api/tts?voice=${encodeURIComponent(v)}&text=${encodeURIComponent(missing[idx])}`, {
+            await fetch(ttsAudioUrl(v, missing[idx]), {
               signal: ac.signal,
             })
           } catch {

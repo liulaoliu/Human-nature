@@ -12,18 +12,38 @@ import { join } from 'node:path'
 /**
  * Kokoro 的 DirectML 加速（Windows / 有 GPU 时）。
  *
- * 背景：官方 `model_quantized.onnx` 里有 3 个 group=512/1090 的 ConvTranspose，
+ * 背景一：官方 `model_quantized.onnx` 里有 3 个 group=512/1090 的 ConvTranspose，
  * onnxruntime 的 DirectML EP 跑到这里会报 `80070057` 直接失败（CPU EP 没问题）。
  * 这几个节点都是 stride=2、kernel=3、padding=1、output_padding=1 的逐通道上采样，
  * 等价于「偶数位 × w1；奇数位 × w2 + 右移一位 × w0；再拼起来」。
  * 这里直接把 ONNX 图改写成基础算子（不依赖 Python / onnx 包），已验证 CPU 输出逐位一致。
  *
+ * 背景二：Kokoro 的 vocoder 用 Div + Atan + 象限判断手写 atan2。DC/Nyquist 等频点的虚部
+ * 理论上是 0；GPU 与 CPU 的浮点噪声符号相反时，`Greater(imag, 0)` 会选到相反象限，相位在
+ * ±π 之间整圈跳变，下游噪声卷积就会出高频金属声（int8 / fp16 / fp32 权重都一样）。
+ * 这里给虚部象限判断加微小正偏置，并把幅度低于阈值的近静音频点相位归零，让 DML 的相位
+ * 输入不再随浮点噪声翻转；这两处也是图级改写，不依赖量化精度。
+ *
  * 改写后的模型缓存在 `.kokoro/dml-model/`，只生成一次；失败/无 GPU 时上层自动回退 CPU。
  */
 
-export const KOKORO_DML_PATCH_VERSION = 1
+export const KOKORO_DML_PATCH_VERSION = 2
+/** 相位稳定补丁参数：imag bias 防止近零虚部翻转象限；mag eps 把近静音频点的相位归零。 */
+export const KOKORO_DML_PHASE_FIX = Object.freeze({ imagBias: 0.001, magEps: 0.005 })
 const DML_MARKER = '.kokoro-dml-patch.json'
 const MODEL_SUBFILES = ['config.json', 'tokenizer.json', 'tokenizer_config.json']
+// 官方 Kokoro 图里的相位支路（固定命名；找不到就不冒险生成 DML 模型，让上层回退 CPU）。
+const PHASE_IMAG_OUTPUT = '/decoder/decoder/generator/Gather_5_output_0'
+const PHASE_MAG_OUTPUT = '/decoder/decoder/generator/Sqrt_output_0'
+const PHASE_WHERE_OUTPUT = '/decoder/decoder/generator/Where_1_output_0'
+const PHASE_GREATER_NODE = '/decoder/decoder/generator/Greater'
+const PHASE_CONCAT_NODE = '/decoder/decoder/generator/Concat_3'
+const PHASE_FIX_IMAG_BIAS = 'dmlfix_phase_imag_bias'
+const PHASE_FIX_IMAG_BIASED = 'dmlfix_phase_imag_biased'
+const PHASE_FIX_MAG_EPS = 'dmlfix_phase_mag_eps'
+const PHASE_FIX_ZERO = 'dmlfix_phase_zero'
+const PHASE_FIX_SMALL = 'dmlfix_phase_small'
+const PHASE_FIX_GATED = 'dmlfix_phase_gated'
 
 /** 选 Kokoro 设备：默认 Windows 尝试 DirectML（失败自动回退 CPU），其他平台 CPU。 */
 export function pickKokoroDevice(env = process.env, platform = process.platform) {
@@ -312,9 +332,22 @@ function rewriteConvTranspose(node, weight, bias, group, emitInit) {
   return nodes
 }
 
+/** 把解析过的节点重新编码（目标相位节点只有 INT 属性，足够保留 axis 等配置）。 */
+function encodeParsedNode(node) {
+  return encodeNode({
+    name: node.name,
+    opType: node.opType,
+    inputs: node.inputs,
+    outputs: node.outputs,
+    attrs: node.attrs.map((a) => encodeIntAttr(a.name, a.i)),
+  })
+}
+
 /**
- * 把官方 Kokoro ONNX 模型里 DirectML 不兼容的分组 ConvTranspose 改写成等价基础算子。
- * 纯函数：输入输出都是模型文件 Buffer；返回 { buffer, rewritten }。
+ * 把官方 Kokoro ONNX 模型里 DirectML 不兼容/不稳定的图段改写：
+ * 1) 分组 ConvTranspose 改写为等价基础算子；
+ * 2) STFT 相位象限判断加偏置、近静音频点相位归零。
+ * 纯函数：输入输出都是模型文件 Buffer；返回 { buffer, rewritten, phaseStabilized }。
  */
 export function rewriteKokoroModelForDml(modelBuffer) {
   const modelFields = readFields(modelBuffer)
@@ -330,12 +363,43 @@ export function rewriteKokoroModelForDml(modelBuffer) {
     }
   }
 
+  const graphNodes = []
+  const producedTensors = new Set()
+  for (const f of graphFields) {
+    if (f.field !== 1 || f.wire !== 2) continue
+    const node = parseNode(f.value)
+    graphNodes.push(node)
+    for (const out of node.outputs) producedTensors.add(out)
+  }
+  const nodesByName = new Map(graphNodes.map((node) => [node.name, node]))
+  const greaterNode = nodesByName.get(PHASE_GREATER_NODE)
+  const concatNode = nodesByName.get(PHASE_CONCAT_NODE)
+  const canStabilizePhase =
+    greaterNode?.opType === 'Greater' &&
+    greaterNode.inputs[0] === PHASE_IMAG_OUTPUT &&
+    concatNode?.opType === 'Concat' &&
+    concatNode.inputs.length >= 2 &&
+    concatNode.inputs[1] === PHASE_WHERE_OUTPUT &&
+    producedTensors.has(PHASE_IMAG_OUTPUT) &&
+    producedTensors.has(PHASE_MAG_OUTPUT) &&
+    producedTensors.has(PHASE_WHERE_OUTPUT)
+
   const generatedNodes = []
   const generatedInits = []
   const keptInitFields = []
   const removeCandidates = new Set()
   const usedInputs = new Set()
+  const emitInit = (name, payload) => generatedInits.push({ name, payload })
   let rewritten = 0
+  let phaseStabilized = false
+
+  if (canStabilizePhase) {
+    const init = (name, value) =>
+      emitInit(name, encodeTensor({ name, dims: [], dataType: 1, rawData: float32Buffer([value]) }))
+    init(PHASE_FIX_IMAG_BIAS, KOKORO_DML_PHASE_FIX.imagBias)
+    init(PHASE_FIX_MAG_EPS, KOKORO_DML_PHASE_FIX.magEps)
+    init(PHASE_FIX_ZERO, 0)
+  }
 
   for (const f of graphFields) {
     if (f.field !== 1 || f.wire !== 2) continue
@@ -345,7 +409,6 @@ export function rewriteKokoroModelForDml(modelBuffer) {
     const weight = initializers.get(node.inputs[1])
     const bias = initializers.get(node.inputs[2])
     if (node.opType === 'ConvTranspose' && canRewriteConvTranspose(node, attrs, weight, bias, group)) {
-      const emitInit = (name, payload) => generatedInits.push({ name, payload })
       const nodes = rewriteConvTranspose(node, weight, bias, group, emitInit)
       for (const n of nodes) {
         generatedNodes.push(bytesField(1, encodeNode(n)))
@@ -355,6 +418,46 @@ export function rewriteKokoroModelForDml(modelBuffer) {
       removeCandidates.add(weight.name)
       removeCandidates.add(bias.name)
       rewritten++
+    } else if (canStabilizePhase && node.name === PHASE_GREATER_NODE) {
+      generatedNodes.push(
+        bytesField(
+          1,
+          encodeNode({
+            name: `${node.name}/dml_imag_bias`,
+            opType: 'Add',
+            inputs: [PHASE_IMAG_OUTPUT, PHASE_FIX_IMAG_BIAS],
+            outputs: [PHASE_FIX_IMAG_BIASED],
+          }),
+        ),
+      )
+      node.inputs[0] = PHASE_FIX_IMAG_BIASED
+      generatedNodes.push(bytesField(1, encodeParsedNode(node)))
+    } else if (canStabilizePhase && node.name === PHASE_CONCAT_NODE) {
+      generatedNodes.push(
+        bytesField(
+          1,
+          encodeNode({
+            name: `${node.name}/dml_phase_less`,
+            opType: 'Less',
+            inputs: [PHASE_MAG_OUTPUT, PHASE_FIX_MAG_EPS],
+            outputs: [PHASE_FIX_SMALL],
+          }),
+        ),
+      )
+      generatedNodes.push(
+        bytesField(
+          1,
+          encodeNode({
+            name: `${node.name}/dml_phase_where`,
+            opType: 'Where',
+            inputs: [PHASE_FIX_SMALL, PHASE_FIX_ZERO, PHASE_WHERE_OUTPUT],
+            outputs: [PHASE_FIX_GATED],
+          }),
+        ),
+      )
+      node.inputs[1] = PHASE_FIX_GATED
+      generatedNodes.push(bytesField(1, encodeParsedNode(node)))
+      phaseStabilized = true
     } else {
       generatedNodes.push(f.raw)
       for (const inp of node.inputs) usedInputs.add(inp)
@@ -382,7 +485,7 @@ export function rewriteKokoroModelForDml(modelBuffer) {
     if (f === graphField) outParts.push(newGraphField)
     else outParts.push(f.raw)
   }
-  return { buffer: Buffer.concat(outParts), rewritten }
+  return { buffer: Buffer.concat(outParts), rewritten, phaseStabilized }
 }
 
 function readMarker(dir) {
@@ -408,14 +511,16 @@ export function prepareKokoroDmlModelDir(sourceDir, destDir) {
     MODEL_SUBFILES.every((f) => existsSync(join(destDir, f))) &&
     marker &&
     marker.version === KOKORO_DML_PATCH_VERSION &&
+    marker.phaseStabilized === true &&
     marker.sourceSize === sourceStat.size &&
     marker.sourceMtimeMs === sourceStat.mtimeMs
   ) {
     return { dir: destDir, cached: true }
   }
   const source = readFileSync(sourceOnnx)
-  const { buffer, rewritten } = rewriteKokoroModelForDml(source)
+  const { buffer, rewritten, phaseStabilized } = rewriteKokoroModelForDml(source)
   if (rewritten === 0) throw new Error('no grouped ConvTranspose found; model layout not supported for DML patch')
+  if (!phaseStabilized) throw new Error('Kokoro STFT phase nodes not found; model layout not supported for DML patch')
   mkdirSync(join(destDir, 'onnx'), { recursive: true })
   for (const f of MODEL_SUBFILES) {
     const src = join(sourceDir, f)
@@ -431,8 +536,9 @@ export function prepareKokoroDmlModelDir(sourceDir, destDir) {
       sourceSize: sourceStat.size,
       sourceMtimeMs: sourceStat.mtimeMs,
       rewritten,
+      phaseStabilized,
     }),
     'utf8',
   )
-  return { dir: destDir, cached: false, rewritten }
+  return { dir: destDir, cached: false, rewritten, phaseStabilized }
 }
