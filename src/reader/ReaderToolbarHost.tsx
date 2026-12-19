@@ -99,7 +99,7 @@ export interface ReaderToolbarHostProps {
   }
 
   display: {
-    fontSize: string
+    fontSize: number
     onFontSizeChange: ReaderToolbarProps['onFontSizeChange']
     bold: boolean
     onBoldChange: ReaderToolbarProps['onBoldChange']

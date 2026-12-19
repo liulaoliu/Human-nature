@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import ArticlePicker from '../ArticlePicker'
+import FontSizeControl from './FontSizeControl'
 import type { ArticleBook } from '../../core/matchArticle'
 import type { SavedArticle } from '../../core/ports'
 import type { ArticleStep } from '../../core/articleSequence'
@@ -107,8 +108,8 @@ export interface ReaderToolbarProps {
   libraryCount: number
 
   // 显示设置
-  fontSize: string
-  onFontSizeChange: (value: string) => void
+  fontSize: number
+  onFontSizeChange: (value: number) => void
   bold: boolean
   onBoldChange: (on: boolean) => void
   serif: boolean
@@ -564,12 +565,7 @@ export default function ReaderToolbar({
                 </option>
               ))}
             </select>
-            <select value={fontSize} onChange={(e) => onFontSizeChange(e.target.value)} title="正文字号">
-              <option value="sm">字号 小</option>
-              <option value="md">字号 中</option>
-              <option value="lg">字号 大</option>
-              <option value="xl">字号 特大</option>
-            </select>
+            <FontSizeControl value={fontSize} onChange={onFontSizeChange} />
             <label className="check-inline" title="正文加粗">
               <input type="checkbox" checked={bold} onChange={(e) => onBoldChange(e.target.checked)} />
               加粗

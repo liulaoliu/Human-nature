@@ -1,4 +1,5 @@
-import { useRef, type MouseEvent, type ReactNode, type RefObject } from 'react'
+import { formatFontSize } from '../core/fontSize'
+import { useRef, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import FishLayer from './FishLayer'
 import { useReadingScroll } from './hooks/useReadingScroll'
 
@@ -12,7 +13,8 @@ import { useReadingScroll } from './hooks/useReadingScroll'
  * 抽出来的目的：`ReaderApp` 只拼数据与 slot，不再关心外层 DOM 与鼠标事件绑定。
  */
 export interface ReaderShellProps {
-  fontSize: string
+  /** 正文字号（px） */
+  fontSize: number
   bold: boolean
   serif: boolean
   /** 考试 / 快刷 / 听写 / 听力进行时：整页换 exam 皮肤。 */
@@ -55,14 +57,16 @@ export default function ReaderShell({
   useReadingScroll(mainRef, docKey)
 
   const cls =
-    `reader size-${fontSize}` +
+    'reader' +
     (bold ? ' weight-bold' : '') +
     (serif ? ' font-serif' : '') +
     (examActive ? ' exam' : '') +
     (studying ? ' studying' : '')
+  /** 字号由 core/fontSize 归一后注入 `--read`（正文 .para 等都用这个变量）。 */
+  const style = { '--read': formatFontSize(fontSize) } as CSSProperties
 
   return (
-    <div className={cls}>
+    <div className={cls} style={style}>
       <FishLayer pageKey="reader" />
       <main
         className="reader-main"

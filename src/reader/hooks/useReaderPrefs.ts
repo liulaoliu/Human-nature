@@ -5,6 +5,7 @@ import { DEFAULT_TTS_VOICE } from '../../core/ttsVoices'
 import type { VocabLevel } from '../../core/analyzer'
 import { parseToolbarWidth, type ToolbarWidth } from '../../core/toolbarWidth'
 import { parseToolbarRows, type ToolbarRowMode } from '../../core/toolbarRows'
+import { FONT_SIZE_DEFAULT, normalizeFontSize, parseFontSize } from '../../core/fontSize'
 import type { VocabSortBy } from '../../core/vocab'
 
 /**
@@ -31,8 +32,9 @@ export type AiPackScope = 'article' | 'all'
 const AI_PACK_SCOPES = ['article', 'all'] as const
 
 export interface ReaderPrefs {
-  fontSize: string
-  setFontSize: (v: string) => void
+  /** 正文字号（px，0.5px 步进；旧 sm/md/lg/xl 读回时已换算） */
+  fontSize: number
+  setFontSize: (v: number) => void
   bold: boolean
   setBold: (v: boolean) => void
   serif: boolean
@@ -82,7 +84,10 @@ export interface ReaderPrefs {
 }
 
 export function useReaderPrefs(): ReaderPrefs {
-  const [fontSize, setFontSize] = useLocalStorageState('reader:size', 'md', persistentString)
+  const [fontSize, setFontSize] = useLocalStorageState<number>('reader:size', FONT_SIZE_DEFAULT, {
+    parse: parseFontSize,
+    serialize: (v) => String(normalizeFontSize(v)),
+  })
   const [bold, setBold] = useLocalStorageState('reader:bold', false, persistentBool)
   const [serif, setSerif] = useLocalStorageState('reader:serif', false, persistentBool)
   const [eye, setEye] = useLocalStorageState('reader:theme', false, {

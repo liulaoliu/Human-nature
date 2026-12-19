@@ -53,7 +53,7 @@ function setup(over: Partial<UseSelectionParams> = {}) {
     sessionPickedRef: { current: 0 },
     navVocabRef: { current: () => {} },
     stopReadAll: vi.fn(),
-    fontSize: '18px',
+    fontSize: 18,
     bold: false,
     serif: false,
     flash: vi.fn(),

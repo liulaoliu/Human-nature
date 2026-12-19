@@ -20,7 +20,7 @@ afterEach(() => {
 describe('useReaderPrefs（阅读页本机偏好）', () => {
   it('没存过时给默认值', () => {
     const { result } = renderHook(() => useReaderPrefs())
-    expect(result.current.fontSize).toBe('md')
+    expect(result.current.fontSize).toBe(18)
     expect(result.current.bold).toBe(false)
     expect(result.current.serif).toBe(false)
     expect(result.current.eye).toBe(false)
@@ -61,9 +61,24 @@ describe('useReaderPrefs（阅读页本机偏好）', () => {
     localStorage.setItem('reader:theme', 'green')
     localStorage.setItem('reader:sideTab', 'vocab')
     const { result } = renderHook(() => useReaderPrefs())
-    expect(result.current.fontSize).toBe('lg')
+    expect(result.current.fontSize).toBe(20.5)
     expect(result.current.eye).toBe(true)
     expect(result.current.sideTab).toBe('vocab')
+  })
+
+  it('字号：旧四档兼容，新值按 px 保存，脏值回默认', () => {
+    const { result } = renderHook(() => useReaderPrefs())
+    act(() => result.current.setFontSize(21.5))
+    expect(result.current.fontSize).toBe(21.5)
+    expect(localStorage.getItem('reader:size')).toBe('21.5')
+
+    localStorage.setItem('reader:size', 'xl')
+    const legacy = renderHook(() => useReaderPrefs())
+    expect(legacy.result.current.fontSize).toBe(23)
+
+    localStorage.setItem('reader:size', 'huge')
+    const dirty = renderHook(() => useReaderPrefs())
+    expect(dirty.result.current.fontSize).toBe(18)
   })
 
   it('脏值回默认（枚举越界 / 布尔乱填）', () => {

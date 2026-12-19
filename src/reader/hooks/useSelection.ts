@@ -42,7 +42,8 @@ export interface UseSelectionParams {
   sessionPickedRef: MutableRefObject<number>
   navVocabRef: MutableRefObject<(dir: 1 | -1) => void>
   stopReadAll: () => void
-  fontSize: string
+  /** 正文字号（px）；字号变化时重算气泡位置 */
+  fontSize: number
   bold: boolean
   serif: boolean
   flash: (message: string) => void

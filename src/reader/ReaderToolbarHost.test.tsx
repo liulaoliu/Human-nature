@@ -94,7 +94,7 @@ function makeProps(over: Partial<ReaderToolbarHostProps> = {}): ReaderToolbarHos
       libraryCount: 300,
     },
     display: {
-      fontSize: 'md',
+      fontSize: 18,
       onFontSizeChange: fn(),
       bold: false,
       onBoldChange: fn(),
@@ -182,7 +182,7 @@ describe('ReaderToolbarHost：朗读与设置映射', () => {
     expect(toolbar.vocabLevel).toBe('cet6')
     expect(toolbar.translateView).toBe('off')
     expect(toolbar.autoSpeak).toBe(false)
-    expect(toolbar.fontSize).toBe('md')
+    expect(toolbar.fontSize).toBe(18)
     expect(toolbar.onBoldChange).toBe(props.display.onBoldChange)
   })
 
