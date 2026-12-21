@@ -112,6 +112,60 @@ describe('useReaderViewData：学习日志 / 打印索引 / 测验数', () => {
     expect(result.current.journalHeat.cells.length).toBe(13)
   })
 
+  it('日志吃语言点投影：投影拉全后不再用当前页的 saved', () => {
+    const { result } = renderHook(() =>
+      useReaderViewData(
+        params({
+          saved: [{ id: 'a1', title: 'A', sentences: [sentenceFixture('s1', 'Run fast.')] }],
+          digest: [
+            {
+              id: 'far-away',
+              title: '别的书里那篇',
+              sentences: [
+                {
+                  id: 's9',
+                  text: 'A language point lives here.',
+                  languages: [{ structure: '主谓宾', at: '2026-10-19T02:00:00.000Z' }],
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    )
+    expect(result.current.journalInput.articles.map((a) => a.id)).toEqual(['far-away'])
+    expect(result.current.journalData.addedLanguages.map((l) => l.articleId)).toContain('far-away')
+  })
+
+  it('投影是空数组就以它为准，不回退当前页（否则日志冒出别处没有的篇）', () => {
+    const { result } = renderHook(() =>
+      useReaderViewData(
+        params({
+          saved: [{ id: 'a1', title: 'A', sentences: [sentenceFixture('s1', 'Run fast.')] }],
+          digest: [],
+        }),
+      ),
+    )
+    expect(result.current.journalInput.articles).toEqual([])
+  })
+
+  it('打印索引吃轻量目录：全库每篇都在，且不需要正文', () => {
+    const { result } = renderHook(() =>
+      useReaderViewData(
+        params({
+          saved: [{ id: 'a1', title: 'A', sentences: [sentenceFixture('s1', 'Run fast.')] }],
+          catalog: [
+            { id: 'a1', title: 'A', updatedAt: '2026-10-01T00:00:00.000Z' },
+            { id: 'a2', title: 'B', sourceKey: 'b-key', updatedAt: '2026-10-02T00:00:00.000Z' },
+          ],
+        }),
+      ),
+    )
+    expect(result.current.exportArticles.map((a) => a.id)).toEqual(['a1', 'a2'])
+    expect(result.current.exportArticles[1].aliases).toEqual(['b-key', 'B'])
+    expect(result.current.exportArticles[0].lemmas.size).toBe(0)
+  })
+
   it('文章测验可出题数：空文章 0，有句子大于 0', () => {
     const empty = renderHook(() => useReaderViewData(params()))
     expect(empty.result.current.articleQuizCount).toBe(0)

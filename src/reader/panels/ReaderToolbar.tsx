@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import ArticlePicker from '../ArticlePicker'
+import FontSizeControl from './FontSizeControl'
 import type { ArticleBook } from '../../core/matchArticle'
 import type { SavedArticle } from '../../core/ports'
 import type { ArticleStep } from '../../core/articleSequence'
@@ -34,6 +35,9 @@ export interface ReaderToolbarProps {
   savedHasMore: boolean
   savedLoadingMore: boolean
   onLoadMoreSaved: () => void
+  /** 选择器搜索（受控）：目录分页后必须在服务端搜，本地只有当前几页。 */
+  savedQuery: string
+  onSavedQueryChange: (value: string) => void
   shownKeys: string[]
   /** 文章标识 → 第一次读完的日期键（选择器里标「✓ 已读」并可只看未读） */
   readDays?: Record<string, string>
@@ -104,8 +108,8 @@ export interface ReaderToolbarProps {
   libraryCount: number
 
   // 显示设置
-  fontSize: string
-  onFontSizeChange: (value: string) => void
+  fontSize: number
+  onFontSizeChange: (value: number) => void
   bold: boolean
   onBoldChange: (on: boolean) => void
   serif: boolean
@@ -139,6 +143,8 @@ export default function ReaderToolbar({
   savedHasMore,
   savedLoadingMore,
   onLoadMoreSaved,
+  savedQuery,
+  onSavedQueryChange,
   shownKeys,
   readDays,
   currentValue,
@@ -281,6 +287,8 @@ export default function ReaderToolbar({
             hasMore={savedHasMore}
             loadingMore={savedLoadingMore}
             onLoadMore={onLoadMoreSaved}
+            query={savedQuery}
+            onQueryChange={onSavedQueryChange}
           />
         )}
         {hasDoc && !editing && (
@@ -371,7 +379,7 @@ export default function ReaderToolbar({
             className="tb-voice"
             value={ttsVoice}
             onChange={(e) => onTtsVoiceChange(e.target.value)}
-            title="朗读音色（Edge 在线 / Piper 离线）：美式 / 英式 / 澳式 / 印度…；改完下一个朗读即生效"
+            title="朗读音色（Edge 在线 / Kokoro、Piper 离线）：美式 / 英式 / 澳式 / 印度…；改完下一个朗读即生效"
           >
             {ttsAccents.map((a) => (
               <optgroup key={a.label} label={a.label}>
@@ -557,12 +565,7 @@ export default function ReaderToolbar({
                 </option>
               ))}
             </select>
-            <select value={fontSize} onChange={(e) => onFontSizeChange(e.target.value)} title="正文字号">
-              <option value="sm">字号 小</option>
-              <option value="md">字号 中</option>
-              <option value="lg">字号 大</option>
-              <option value="xl">字号 特大</option>
-            </select>
+            <FontSizeControl value={fontSize} onChange={onFontSizeChange} />
             <label className="check-inline" title="正文加粗">
               <input type="checkbox" checked={bold} onChange={(e) => onBoldChange(e.target.checked)} />
               加粗

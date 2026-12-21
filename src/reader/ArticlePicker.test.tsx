@@ -142,6 +142,34 @@ describe('ArticlePicker：标题搜索', () => {
     expect(screen.queryByPlaceholderText('搜索文章标题…')).toBeNull()
   })
 
+  it('受控时搜索词交给上层（服务端搜索），本组件只回调和按它过滤', () => {
+    const onQueryChange = vi.fn()
+    render(
+      <ArticlePicker
+        book={{}}
+        saved={[saved('s1', 'Alpha saved'), saved('s2', 'Beta saved')]}
+        savedGroups={[['单篇', [saved('s1', 'Alpha saved'), saved('s2', 'Beta saved')]]]}
+        builtinKeys={[]}
+        currentValue=""
+        onPick={vi.fn()}
+        query="beta"
+        onQueryChange={onQueryChange}
+      />,
+    )
+    fireEvent.click(screen.getByTitle('选择文章'))
+
+    const input = screen.getByPlaceholderText('搜索文章标题…') as HTMLInputElement
+    expect(input.value).toBe('beta')
+    // 过滤按上层给的词走，不是组件自己攒的。
+    expect(screen.queryByText('Alpha saved')).toBeNull()
+    expect(screen.getByText('Beta saved')).toBeTruthy()
+
+    fireEvent.change(input, { target: { value: 'gamma' } })
+    expect(onQueryChange).toHaveBeenCalledWith('gamma')
+    // 受控：上层没改值，输入框就还是 beta。
+    expect(input.value).toBe('beta')
+  })
+
   it('显示建立日期；真的改过才附带修改日期', () => {
     setup([
       {

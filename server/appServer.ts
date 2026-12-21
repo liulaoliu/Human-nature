@@ -3,6 +3,7 @@ import { existsSync, writeFileSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { createRequestHandler, loadPort } from './httpApp.ts'
+import { warmKokoro } from '../tools/tts-local.mjs'
 
 // 版本守卫：Node 原生 type stripping 需要 >= 23.6（BACKEND-TS-MIGRATION §2）。
 // 低于这个版本时 `node server/appServer.ts` 会静默当 JS 解析、语法报错难排查，
@@ -57,4 +58,7 @@ server.listen(port, '127.0.0.1', () => {
   console.log(`D老师帮你办 服务已启动： http://localhost:${port}/`)
   console.log(`  精读页： http://localhost:${port}/reader`)
   console.log(`  数据：   ${process.env.XUEBA_DB || join(root, 'data', 'xueba.db')}`)
+  // 启动后在后台预热 Kokoro（模型加载 + DirectML 内核编译），第一次点朗读不用干等；
+  // 预热失败不影响服务（KOKORO_WARMUP=0 可关闭）。
+  if (process.env.KOKORO_WARMUP !== '0') void warmKokoro()
 })

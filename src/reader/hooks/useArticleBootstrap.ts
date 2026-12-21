@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ArticleBook } from '../../core/matchArticle'
 import type { ArticleMeta, ArticleRepoPort, BookSummary, SavedArticle } from '../../core/ports'
-import { META_PAGE_LIMIT_DEFAULT } from '../../core/articleMetaPaging'
+import { META_PAGE_LIMIT_DEFAULT, normalizeQuery } from '../../core/articleMetaPaging'
 import { SINGLE_ARTICLE_GROUP } from '../../core/articleOrder'
 import { createArticleRepo } from '../../adapters/articleRepo'
 import { persistentString, useLocalStorageState } from './useLocalStorageState'
@@ -41,6 +41,16 @@ interface ScopePage {
 }
 
 /**
+ * 分页缓存的键：书 + 搜索词。
+ *
+ * 搜索也要能翻页，而且和「不搜」是两份独立的游标 —— 否则在搜过的结果上点
+ * 「加载更多」会拿搜索的游标去翻全量。`\u0000` 分隔避免书名里带空格时撞车。
+ */
+function catalogKey(scope: string, q: string): string {
+  return q ? `${scope}\u0000${q}` : scope
+}
+
+/**
  * 启动时加载：书目录（`/books`）+ 当前书的第一页目录 + 上次打开的那篇文章正文 + 内置文章目录。
  *
  * 以前这里一次拉全部目录元数据（1,000 篇约 222KB），文章多了以后这个数会继续涨。
@@ -68,6 +78,18 @@ export function useArticleBootstrap(onError?: (message: string) => void) {
    * 那一本的第一页请求。顶栏只是把它渲染成 `<select>`。
    */
   const [savedBook, setSavedBook] = useLocalStorageState('reader:savedBook', ALL_BOOKS, persistentString)
+  /**
+   * 选择器里的搜索词。
+   *
+   * 为什么要放到这里：目录已经分页了，客户端手里只有**当前这几页**。
+   * 在客户端过滤等于「只在已加载的几十篇里搜」，用户搜一个明明存在的标题却搜不到。
+   * 所以搜索词要发给服务端（`?q=`），由 SQL 在整库标题上过滤。
+   *
+   * 输入框的值是 `savedQueryInput`（每敲一下就变），
+   * 真正发请求的是去抖后的 `savedQuery` —— 否则一个词打下来要发七八次。
+   */
+  const [savedQueryInput, setSavedQueryInput] = useState('')
+  const [savedQuery, setSavedQuery] = useState('')
   const [pages, setPages] = useState<Record<string, ScopePage>>({})
   const articles = useRef<ArticleRepoPort | null>(null)
   const fullLoaded = useRef(false)
@@ -99,43 +121,51 @@ export function useArticleBootstrap(onError?: (message: string) => void) {
     return list
   }, [])
 
-  /** 拉某个范围（或「全部」）的下一页。 */
+  /** 拉某个（书 + 搜索词）范围的下一页。 */
   const loadNext = useCallback(
-    async (scope: string) => {
+    async (scope: string, q: string) => {
       const ar = articles.current
-      if (!ar || inflight.current.has(scope)) return
-      inflight.current.add(scope)
-      const cursor = cursors.current.get(scope) ?? null
-      setPages((p) => ({ ...p, [scope]: { hasMore: p[scope]?.hasMore ?? true, loading: true } }))
+      if (!ar) return
+      const key = catalogKey(scope, q)
+      if (inflight.current.has(key)) return
+      inflight.current.add(key)
+      const cursor = cursors.current.get(key) ?? null
+      setPages((p) => ({ ...p, [key]: { hasMore: p[key]?.hasMore ?? true, loading: true } }))
       try {
-        const page = await ar.listMetaPage?.({ book: scopeToBook(scope), cursor, limit: META_PAGE_LIMIT_DEFAULT })
+        const page = await ar.listMetaPage?.({
+          book: scopeToBook(scope),
+          cursor,
+          limit: META_PAGE_LIMIT_DEFAULT,
+          ...(q ? { q } : {}),
+        })
         if (!page) {
           // 老服务端 / 老仓储：退回全量，之后不再分页。
-          cursors.current.set(scope, null)
+          cursors.current.set(key, null)
           await loadAll(ar)
-          setPages((p) => ({ ...p, [scope]: { hasMore: false, loading: false } }))
+          setPages((p) => ({ ...p, [key]: { hasMore: false, loading: false } }))
           return
         }
-        cursors.current.set(scope, page.nextCursor)
+        cursors.current.set(key, page.nextCursor)
         mergeMetas(page.articles)
         setSavedLoaded(true)
-        setPages((p) => ({ ...p, [scope]: { hasMore: page.hasMore, loading: false } }))
+        setPages((p) => ({ ...p, [key]: { hasMore: page.hasMore, loading: false } }))
       } catch (e) {
         console.warn('[文章] 目录分页读取失败', e)
-        setPages((p) => ({ ...p, [scope]: { hasMore: false, loading: false } }))
+        setPages((p) => ({ ...p, [key]: { hasMore: false, loading: false } }))
         if (!savedLoaded) onError?.('已保存文章读取失败：列表可能不完整；请先导出备份，再刷新重试')
       } finally {
-        inflight.current.delete(scope)
+        inflight.current.delete(key)
       }
     },
     [loadAll, mergeMetas, onError, savedLoaded],
   )
 
-  /** 首次进入某个范围时补一页（已经拉过就什么都不做）。 */
+  /** 首次进入某个（书 + 搜索词）范围时补一页（已经拉过就什么都不做）。 */
   const ensureScope = useCallback(
-    (scope: string) => {
-      if (cursors.current.has(scope)) return
-      void loadNext(scope)
+    (scope: string, q: string) => {
+      const key = catalogKey(scope, q)
+      if (cursors.current.has(key)) return
+      void loadNext(scope, q)
     },
     [loadNext],
   )
@@ -247,14 +277,31 @@ export function useArticleBootstrap(onError?: (message: string) => void) {
   // 换书（或仓储刚就绪）→ 补那一本的第一页。
   useEffect(() => {
     if (!repoReady) return
-    ensureScope(savedBook)
-  }, [repoReady, savedBook, ensureScope])
+    ensureScope(savedBook, savedQuery)
+  }, [repoReady, savedBook, savedQuery, ensureScope])
+
+  /*
+   * 搜索去抖：敲字时只更新输入框，停下来 250ms 才真去查。
+   *
+   * 搜索是服务端的（`?q=`），一次查询要往返；每敲一个字母发一次既慢又浪费。
+   * 清空搜索**立刻**生效（不用等 250ms），否则删掉搜索框里的字还要愣一下。
+   */
+  useEffect(() => {
+    const next = normalizeQuery(savedQueryInput)
+    if (next === savedQuery) return
+    if (!next) {
+      setSavedQuery('')
+      return
+    }
+    const timer = setTimeout(() => setSavedQuery(next), 250)
+    return () => clearTimeout(timer)
+  }, [savedQueryInput, savedQuery])
 
   const loadMoreSaved = useCallback(() => {
-    void loadNext(savedBook)
-  }, [loadNext, savedBook])
+    void loadNext(savedBook, savedQuery)
+  }, [loadNext, savedBook, savedQuery])
 
-  const page = pages[savedBook]
+  const page = pages[catalogKey(savedBook, savedQuery)]
 
   return {
     book,
@@ -262,6 +309,9 @@ export function useArticleBootstrap(onError?: (message: string) => void) {
     books,
     savedBook,
     setSavedBook,
+    /** 选择器搜索：输入框的值 / 去抖后的词 / 写输入框。 */
+    savedQuery: savedQueryInput,
+    setSavedQuery: setSavedQueryInput,
     savedHasMore: page?.hasMore ?? false,
     savedLoadingMore: page?.loading ?? false,
     loadMoreSaved,

@@ -2,12 +2,23 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, act, fireEvent } from '@testing-library/react'
 import { vocabItem } from '../../core/testFixtures'
+import { REVIEW_GOOD_HOLD_MS } from '../../core/vocab'
 import type { VocabLibrary } from '../../types/document'
 import { Harness, api, lib, fakeStorageHarness } from './studySessionHarness'
 
 const storage = fakeStorageHarness()
-beforeEach(storage.setup)
+beforeEach(() => {
+  storage.setup()
+  vi.useFakeTimers()
+})
 afterEach(storage.teardown)
+
+/** 复习「认识」：释义显示满停留时长后自动进下一张。 */
+const finishGoodHold = () => {
+  act(() => {
+    vi.advanceTimersByTime(REVIEW_GOOD_HOLD_MS)
+  })
+}
 
 /**
  * 学习模式的四选项、复习模式的三键、以及覆盖所有按钮的快捷键。
@@ -111,7 +122,7 @@ describe('useStudySession：复习模式三键', () => {
       }),
     ])
 
-  it('认识：不翻面直接判 good 并换下一张', () => {
+  it('按 1 认识：写 good、摊开释义停留，到点才自动换下一张', () => {
     const seen: VocabLibrary[] = []
     const { unmount } = render(<Harness library={dueLib()} onPersist={(l) => seen.push(l)} />)
     act(() => api!.start({ mode: 'review', scope: 'all' }))
@@ -120,8 +131,36 @@ describe('useStudySession：复习模式三键', () => {
 
     fireEvent.keyDown(window, { key: '1' })
     expect(seen.at(-1)!.items.find((it) => it.id === 'r1')!.reviewState.repetitions).toBe(3)
+    expect(api!.index).toBe(0) // 先停在当前卡显示释义
+    expect(api!.revealed).toBe(true)
+    expect(api!.reviewGraded).toBe(true)
+    expect(api!.reviewKeys).toBe(false) // 停留中不许再按三键
+
+    act(() => {
+      vi.advanceTimersByTime(REVIEW_GOOD_HOLD_MS - 1)
+    })
+    expect(api!.index).toBe(0)
+    finishGoodHold()
     expect(api!.index).toBe(1)
+    expect(api!.revealed).toBe(false)
     expect(api!.reviewKeys).toBe(true) // 新卡重新可判
+    unmount()
+  })
+
+  it('认识停留期间按空格可提前进下一张，旧定时器不会再跳一张', () => {
+    const { unmount } = render(<Harness library={dueLib()} />)
+    act(() => api!.start({ mode: 'review', scope: 'all' }))
+
+    fireEvent.keyDown(window, { key: '1' })
+    expect(api!.index).toBe(0)
+    expect(api!.revealed).toBe(true)
+
+    fireEvent.keyDown(window, { key: ' ' })
+    expect(api!.index).toBe(1)
+    expect(api!.card?.id).toBe('r2')
+    finishGoodHold()
+    finishGoodHold()
+    expect(api!.index).toBe(1)
     unmount()
   })
 
@@ -180,8 +219,10 @@ describe('useStudySession：复习模式三键', () => {
     act(() => api!.start({ mode: 'review', scope: 'all' }))
 
     act(() => api!.answerReview('good'))
+    finishGoodHold()
     expect(api!.index).toBe(1)
     act(() => api!.answerReview('good'))
+    finishGoodHold()
     // 组末：停下拼写本组两个词，index 还没推到完成页
     expect(api!.roundTest).toEqual({ index: 0, total: 2 })
     expect(api!.index).toBe(1)
@@ -198,7 +239,9 @@ describe('useStudySession：复习模式三键', () => {
     const { unmount } = render(<Harness library={dueLib()} onPersist={(l) => seen.push(l)} />)
     act(() => api!.start({ mode: 'review', scope: 'all' }))
     act(() => api!.answerReview('good'))
+    finishGoodHold()
     act(() => api!.answerReview('good'))
+    finishGoodHold()
     act(() => api!.onRoundCheck('run'))
     act(() => api!.onRoundCheck('walk'))
     expect(api!.index).toBe(2)
@@ -207,6 +250,7 @@ describe('useStudySession：复习模式三键', () => {
     act(() => api!.back())
     expect(api!.index).toBe(1)
     act(() => api!.answerReview('good'))
+    finishGoodHold()
     expect(api!.index).toBe(2)
     expect(api!.roundTest).toBeNull()
     // 只多写了一次（这次回看的重评），不是每按一次都继续累乘。
@@ -218,6 +262,7 @@ describe('useStudySession：复习模式三键', () => {
     const { unmount } = render(<Harness library={dueLib()} />)
     act(() => api!.start({ mode: 'review', scope: 'all' }))
     act(() => api!.answerReview('good'))
+    finishGoodHold()
     act(() => api!.answerReview('again'))
     act(() => api!.forward()) // 进组末拼写
     act(() => api!.onRoundCheck('run'))
@@ -229,6 +274,7 @@ describe('useStudySession：复习模式三键', () => {
     expect(api!.retrying).toBe(true)
     expect(api!.card?.id).toBe('r2')
     act(() => api!.answerReview('good'))
+    finishGoodHold()
     // 旧游标是上一轮的 2，slice(2, 1) 为空 → 重练卡原地不动；现在从 0 开始拼。
     expect(api!.roundTest).toEqual({ index: 0, total: 1 })
     act(() => api!.onRoundCheck('walk'))
@@ -289,6 +335,8 @@ describe('useStudySession：快捷键覆盖面板上的每个按钮', () => {
 
     // 最后一张按 1 会进组末拼写，输入框 autoFocus；preventDefault 后浏览器不会再插入 "1"。
     expect(fireEvent.keyDown(window, { key: '1' })).toBe(false)
+    expect(api!.revealed).toBe(true) // 先显示释义
+    finishGoodHold()
     expect(api!.roundTest).toEqual({ index: 0, total: 1 })
     unmount()
   })

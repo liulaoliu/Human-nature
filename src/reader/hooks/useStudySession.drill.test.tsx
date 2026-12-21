@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { render, act } from '@testing-library/react'
 import { vocabItem } from '../../core/testFixtures'
+import { REVIEW_GOOD_HOLD_MS } from '../../core/vocab'
 import type { VocabLibrary } from '../../types/document'
 import { Harness, api, lib, fakeStorageHarness } from './studySessionHarness'
 
@@ -239,9 +240,14 @@ describe('useStudySession：超时秒数不泄漏到下一张新卡', () => {
     // 来路要标对：这张卡没被标重学，只是停太久
     expect(api!.drillReason).toBe('timeout')
 
-    // 完成锤炼解锁评分，再评「认识」推进到下一张新卡
+    // 完成锤炼解锁评分，再评「认识」：先摊释义停留，到点推进到下一张新卡
     act(() => api!.clearDrill())
     act(() => api!.answerReview('good'))
+    expect(api!.index).toBe(0)
+    expect(api!.revealed).toBe(true)
+    act(() => {
+      vi.advanceTimersByTime(REVIEW_GOOD_HOLD_MS)
+    })
     expect(api!.card?.id).toBe('r2')
     // ← 回归点：新卡刚进来，秒数必须已归零，不能被上一张的 3 秒误判超时
     expect(api!.cardSeconds).toBe(0)

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fetchTimings, prefetchAudio, timingKey } from './ttsCache'
+import { TTS_AUDIO_REV, fetchTimings, prefetchAudio, timingKey, ttsAudioUrl } from './ttsCache'
 
 function ok(body: unknown): Response {
   return { ok: true, json: async () => body } as Response
@@ -46,11 +46,20 @@ describe('fetchTimings', () => {
   })
 })
 
+describe('ttsAudioUrl', () => {
+  it('带编码参数与缓存代数；check 选项用于预生成查缓存', () => {
+    expect(ttsAudioUrl('local:kokoro-us-heart', 'Hello & bye')).toBe(
+      `/api/tts?voice=${encodeURIComponent('local:kokoro-us-heart')}&text=${encodeURIComponent('Hello & bye')}&rev=${TTS_AUDIO_REV}`,
+    )
+    expect(ttsAudioUrl('v', 't', { check: true })).toBe(`/api/tts?check=1&voice=v&text=t&rev=${TTS_AUDIO_REV}`)
+  })
+})
+
 describe('prefetchAudio', () => {
   it('HEAD 触发合成；成功返回 true', async () => {
     const f = vi.fn().mockResolvedValue({ ok: true } as Response)
     await expect(prefetchAudio('v', 't', f as never)).resolves.toBe(true)
-    expect(f).toHaveBeenCalledWith('/api/tts?voice=v&text=t', { method: 'HEAD' })
+    expect(f).toHaveBeenCalledWith(`/api/tts?voice=v&text=t&rev=${TTS_AUDIO_REV}`, { method: 'HEAD' })
   })
 
   it('网络异常返回 false（允许之后重试）', async () => {

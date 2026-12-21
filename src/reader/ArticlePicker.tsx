@@ -19,6 +19,15 @@ interface Props {
   hasMore?: boolean
   loadingMore?: boolean
   onLoadMore?: () => void
+  /**
+   * 搜索词（受控时由外部持有）。
+   *
+   * 目录已经分页了，客户端手里只有当前几页 —— 本地过滤等于「只在已加载的
+   * 几十篇里搜」，明明存在的标题也搜不到。所以搜索词交给上层发给服务端
+   * （`?q=`），这里只负责显示和回调。
+   */
+  query?: string
+  onQueryChange?: (value: string) => void
 }
 
 /**
@@ -36,12 +45,19 @@ export default function ArticlePicker({
   hasMore = false,
   loadingMore = false,
   onLoadMore,
+  query: queryProp,
+  onQueryChange,
 }: Props) {
   const [open, setOpen] = useState(false)
   const [closed, setClosed] = useState<Set<string>>(new Set())
   const [hideRead, setHideRead] = useState(false)
-  /** 标题搜索：只在本组件内存里，不落 localStorage（关掉下拉即清空）。 */
-  const [query, setQuery] = useState('')
+  /**
+   * 标题搜索。受控（传了 `onQueryChange`）时值存在上层 —— 因为搜索要发到服务端，
+   * 上层得知道搜的是什么；没传就还是本组件内存里，关掉下拉即清空。
+   */
+  const [queryLocal, setQueryLocal] = useState('')
+  const query = queryProp ?? queryLocal
+  const setQuery = onQueryChange ?? setQueryLocal
   /** 最近打开：独立分组，不改下面的目录顺序。 */
   const recentRefs = useRecentArticles(currentValue)
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -101,11 +117,15 @@ export default function ArticlePicker({
   useEffect(() => {
     if (!open) return
     const onDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) close()
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        // 不用外层 `close`：它每次渲染都是新函数，放进来会让这个监听反复重装。
+        setOpen(false)
+        setQuery('')
+      }
     }
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)
-  }, [open])
+  }, [open, setQuery])
 
   // Esc 关下拉：走全局键盘分发，最高优先级（弹层打开时先关它）
   useHotkeys(

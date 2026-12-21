@@ -67,34 +67,42 @@ export function useStudyAnswering({
 }: UseStudyAnsweringParams) {
   const { checked, drillCleared, pendingScore, setPendingScore, setRevealed, resetFlags } = ui
   const { recordGrade } = grading
+  /** 落库后推进一张卡（复习走 `advanceFrom` 含组末拼写；学习直接 setIndex）。 */
+  const advanceCard = useCallback(() => {
+    if (mode === 'review') advanceFrom(index)
+    else setIndex((i) => i + 1)
+  }, [mode, index, advanceFrom, setIndex])
+
   /**
    * 真正落库的评分。账本在 `grading.recordGrade`；这里只负责「清卡片 UI」和「要不要推进」。
    *
    * `opts.advance = false`：只写库不跳下一张（学习模式判完要停在单词卡等「下一词」）。
+   * `opts.holdMs`：写库后先停在当前卡这么久再推进（复习「认识」先显示一次释义）。
    * `opts.learnPass`：学习模式里把「这次有没有没看答案就选对」一起写进
    * `ReviewState.meaningPasses`——两次 persist 会互相覆盖，所以必须一次算完。
+   * 返回是否已落库；押后等锤炼 / 被门禁拦下返回 false（重学押后通过后立即推进）。
    */
   const applyGrade = useCallback(
-    (g: ReviewGrade, opts?: { advance?: boolean; learnPass?: boolean }) => {
-      if (spellMiss || spellingRoundActive) return
-      if (!queue) return
+    (g: ReviewGrade, opts?: { advance?: boolean; learnPass?: boolean; holdMs?: number }): boolean => {
+      if (spellMiss || spellingRoundActive) return false
+      if (!queue) return false
       const queued = queue[index]
-      if (!queued) return
+      if (!queued) return false
       // 重学卡 + 还没过锤炼 → 评分押后：先进锤炼板，过了再落库。
       if (relearning && !drillCleared && !pendingScore) {
         setPendingScore({ grade: g, advance: opts?.advance !== false })
-        return
+        return false
       }
       recordGrade(g, queued, opts?.learnPass)
       resetFlags()
       setEditOpen(false)
       setDelArmed(false)
-      if (opts?.advance !== false) {
-        // 复习模式「认识」直接推进：组末拼写挂在这条路上；
+      if (opts?.advance !== false && !((opts?.holdMs ?? 0) > 0)) {
+        // 复习模式「认识」由 reviewStep 在停留结束后调 advanceCard（组末拼写挂在这条路上）；
         // 学习模式判完不推进（advance:false），组末由「下一词 / E」的 forward 触发。
-        if (mode === 'review') advanceFrom(index)
-        else setIndex((i) => i + 1)
+        advanceCard()
       }
+      return true
     },
     [
       queue,
@@ -102,8 +110,7 @@ export function useStudyAnswering({
       recordGrade,
       spellMiss,
       spellingRoundActive,
-      mode,
-      advanceFrom,
+      advanceCard,
       relearning,
       drillCleared,
       pendingScore,
@@ -111,7 +118,6 @@ export function useStudyAnswering({
       resetFlags,
       setEditOpen,
       setDelArmed,
-      setIndex,
     ],
   )
 
@@ -143,13 +149,14 @@ export function useStudyAnswering({
   /** 卡停超时；「该不该真锤炼」还要看是不是已经判完停着，见 `drillReason`。 */
   const drillTimedOut = drillAfter > 0 && cardSeconds >= drillAfter && !drillCleared
 
-  /** 复习模式三键：认识直接推进；模糊先摊卡不写库；释义门禁 / 锤炼进行中不抢。 */
+  /** 复习模式三键：认识先摊卡停留再推进；模糊先摊卡不写库；释义门禁 / 锤炼进行中不抢。 */
   const reviewStep = useStudyReviewStep({
     mode,
     active: !!queue && !!card,
     ready: !meaningGate && !drillTimedOut && !learn.learnPhase && !spellMiss && !(spelling && !checked),
-    judge: (g, advance) => applyGrade(g, { advance }),
+    judge: (g, opts) => applyGrade(g, opts),
     showCard: () => setRevealed(true),
+    advanceCard,
   })
 
   /**

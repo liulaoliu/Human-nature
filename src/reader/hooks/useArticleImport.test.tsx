@@ -152,6 +152,21 @@ describe('useArticleImport：txt/md 导入', () => {
     expect(p.flash).toHaveBeenCalledWith('已导入 2 篇')
   })
 
+  it('导入只把新存的并进目录，不回读整库', async () => {
+    const { p, repo, result } = setup()
+    await act(async () =>
+      result.current.onImportFiles(
+        fileList([new File(['One.'], 'a.txt'), new File(['Two.'], 'b.txt')]),
+      ),
+    )
+    expect(repo.list).not.toHaveBeenCalled()
+    const update = vi.mocked(p.setSaved).mock.calls[0][0] as (prev: SavedArticle[]) => SavedArticle[]
+    const next = update([
+      { id: 'saved:old', title: '旧文', sourceKey: null, text: '', paragraphs: [], sentences: [], updatedAt: '2020-01-01T00:00:00.000Z' },
+    ])
+    expect(next.map((a) => a.title)).toEqual(['a', 'b', '旧文'])
+  })
+
   it('没有选文件：什么都不做', async () => {
     const { p, repo, result } = setup()
     await act(async () => result.current.onImportFiles(null))

@@ -16,6 +16,8 @@
 //   R7 core 下每个模块要有同名测试（白名单 = 纯数据/纯类型/测试夹具）
 //   R8 <p> 里不许出现 <div>（非法 DOM 嵌套，React 会报 validateDOMNesting）
 //   R9 src/ 与 server/ 下不许出现 JS 源码（.js/.jsx/.cjs/.mjs）—— 一律 TypeScript
+//   R10 整库全量的读取入口只许在白名单（`ensureSavedFull()` 调用 / hooks 里的 `.list()`）
+//       —— 规模不随分页走是 2026-12 那轮债的根，见 docs/ARCHITECTURE.md §三·十二
 //
 // EXCEPTIONS：存量违规登记（**必须写理由**，且会每次打印出来 —— 债务要看得见）。
 // 新增违规一律修代码，不许随手登记。
@@ -278,6 +280,38 @@ for (const f of files.filter((f) => /^src\/(reader|ui)\//.test(rel(f)))) {
   }
 }
 
+// R10：整库全量的读取入口只许在白名单里（**只管消费方 `src/reader/`**）
+//   背景（2026-12 那轮债）：目录已经按书 + 游标分页，但日志 / 打印 / 浏览 / 自动补全
+//   还在调 `ensureSavedFull()`，一开面板就拉 1,033 篇的整份 payload（23.9MB）。
+//   这类退化**不会报错**，只会越用越慢，靠人记是记不住的，所以落成门禁：
+//     - `ensureSavedFull(` 只许出现在 exportFiles（导出备份 / 文章包真的需要整份正文）
+//       和 useArticleBootstrap（它的定义处）；
+//     - hooks 里 `.list()` 只许出现在 useArticleBootstrap（首屏兜底）与 backupIO（整库导入）。
+//   要读全库、但只需要一小块时，加投影（见 src/core/articleDigest.ts 的做法），别拉全量。
+//   ⚠️ 不含 adapters/：数据层实现本身就是全量的来源（`HybridArticleRepo.list()`、
+//   离线兜底 `local.list()`），限它等于让数据层没法实现。
+const FULL_LIST_OK = new Set([
+  'src/reader/hooks/useArticleBootstrap.ts', // ensureSavedFull 定义处 + 老服务端全量兜底
+  'src/reader/hooks/exportFiles.ts', // 导出备份 / 导出文章包：逐篇正文原样写进 JSON
+  'src/reader/hooks/backupIO.ts', // 备份覆盖 / 合并导入：整库级写操作，刷新只能全量
+])
+const FULL_LIST_PATTERNS = [
+  { re: /ensureSavedFull\s*\(/, why: '调了 ensureSavedFull()' },
+  { re: /\.list\s*\(\s*\)/, why: '调了 .list() 读整库' },
+]
+for (const f of files.filter((f) => rel(f).startsWith('src/reader/'))) {
+  const r = rel(f)
+  if (isTest(r) || FULL_LIST_OK.has(r) || EXCEPTIONS[r] !== undefined) continue
+  const src = stripComments(read(f))
+  for (const { re, why } of FULL_LIST_PATTERNS) {
+    if (re.test(src)) {
+      violations.push(
+        `R10 ${r} ${why} —— 整库全量读取会把分页收益吃光；只要一小块就加投影（参考 src/core/articleDigest.ts），确实必须全量请登记 EXCEPTIONS`,
+      )
+    }
+  }
+}
+
 if (violations.length) {
   console.error('\n❌ 架构门禁未通过：')
   for (const v of violations) console.error('  - ' + v)
@@ -286,7 +320,7 @@ if (violations.length) {
 }
 
 const debt = Object.keys(EXCEPTIONS)
-console.log(`✅ 架构门禁通过（R1–R9）`)
+console.log(`✅ 架构门禁通过（R1–R10）`)
 if (debt.length) {
   console.log('存量豁免（看得见的债，建议尽快销账）：')
   for (const [f, why] of Object.entries(EXCEPTIONS)) console.log(`  - ${f}：${why}`)

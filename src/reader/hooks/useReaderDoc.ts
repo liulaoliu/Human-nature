@@ -2,6 +2,7 @@ import { useCallback, useRef, type Dispatch, type MutableRefObject, type RefObje
 import type { ArticleBook } from '../../core/matchArticle'
 import type { ArticleOrigin, GoldenLesson, Paragraph, Sentence } from '../../types/document'
 import type { ArticleRepoPort, SavedArticle } from '../../core/ports'
+import type { SavedListUpdate } from '../../core/savedList'
 import type { BatchItemLike } from '../batchItem'
 import { useArticleBookGroups } from './useArticleBookGroups'
 import { useArticleEdit } from './useArticleEdit'
@@ -33,7 +34,7 @@ export interface UseReaderDocParams {
   saved: SavedArticle[]
   /** 占位目录里只有元数据；按 id 取完整正文。 */
   loadSavedById: (id: string) => Promise<SavedArticle | null>
-  setSaved: (v: SavedArticle[]) => void
+  setSaved: (v: SavedListUpdate) => void
   /** 「已保存文章」是否已从 IndexedDB 取回（未取回前不自动恢复）。 */
   savedLoaded: boolean
   savedId: string | null

@@ -317,10 +317,265 @@
   - **游标带 `title` 和 `id`**：只带时间不够，同一秒导入的一批文章会互相盖章。
   - **坏游标服务端回 400、客户端回 null**：服务端是契约，不能悄悄给错页；
     客户端是用户界面，白屏比给第一页更糟。
-- **还没解决**：`ensureSavedFull()`（日志 / 打印 / 全库浏览 / 导出）仍拉全量正文；
-  选择器没有虚拟滚动、没有服务端标题搜索；「全部」范围是按 at→title→id 混排，不按书分组。
+- **还没解决**（2026-12-04 后续已全部处理，保留原文作为当时状态）：
+  ~~`ensureSavedFull()`（日志 / 打印 / 全库浏览 / 导出）仍拉全量正文~~（→ §23 投影，
+  只剩导出用全量）；~~选择器没有服务端标题搜索~~（→ §22）；
+  选择器仍没有虚拟滚动；「全部」范围是按 at→title→id 混排，不按书分组。
 - **教训**：**分页要在最靠近数据的地方做**。客户端算 `pageMeta` 只是给离线兜底的，
   在线的正确性必须由 SQL 的 keyset 保证；两边口径要用契约测试钉死，否则游标串一漂就静默错页。
+
+---
+
+## 21. 写一篇不再回读整库（2026-12-04）
+
+- **背景**：上一节把「读」改成了分页，但「写」没改 —— 存一篇文章、删一篇文章、改个标题、
+  新建/导入几篇，收尾都是 `(await repo.list()) ?? []` 拉全量再 `setSaved(list)`。
+  1,033 篇时这等于每次保存都把整库正文再过一遍；文章越多越像卡住。
+- **修法**：
+  1. `src/core/savedList.ts`：`applySavedPatch(list, { upsert?, remove? })` 只并动过的那几条，
+     顺序仍由 `orderSavedArticles` 统一（`updatedAt` 倒序 → title → id，**与 `repo.list()` 同序**）。
+  2. `setSaved` 放宽成 `SavedListUpdate`（数组或 updater），单篇写路径一律
+     `setSaved((prev) => applySavedPatch(prev, { upsert: [article] }))`。
+  3. `useArticleImport` 三个导入路径把刚 `save()` 过的 article 收集成数组，一次 patch 进去。
+- **关键选择**：
+  - **排序口径要对着 `repo.list()` 抄，不是对着 `articleOrder`**：目录阅读顺序是
+    「组名字母序、单篇最后、组内 createdAt 旧→新」，那是读的顺序；`saved` 这份 state 是
+    「已保存清单」，沿用仓储的 `updatedAt` 倒序，否则保存一篇文章会被挪到列表另一个位置。
+  - **新文章的建立时间在写之前就定下来**：`createdAt = createdAtRef.current ?? (savedId ? undefined : now)`。
+    老数据缺 `createdAt` 时留空，让仓储/服务端沿用库里已有的 `created_at`，别拿「现在」盖掉。
+  - **`backupIO` 的覆盖/合并导入保持全量刷新**：那是整库级、会跨页跨书的操作，
+    局部 patch 反而会漏（导入的文章可能落在别的书、别的页）。
+- **教训**：**读写要一起改**。只把读改成分页，写还在回读整库，规模一上来照样卡；
+  而且「写完整库刷新」比「读一次」更隐蔽——它藏在保存成功的回调里，没人觉得那是性能问题。
+
+---
+
+## 22. 目录标题搜索从客户端挪到服务端（2026-12-04）
+
+- **背景**：分页做完后，`ArticlePicker` 的搜索框还是本地 `saved.filter(a => a.title.includes(q))`。
+  可 `saved` 现在只有当前书的第一页 —— 用户搜一个明明在库里的标题，结果是「没搜到匹配的文章」，
+  **没有任何报错**。这是分页引入的新哑故障：功能在，但只在已加载的那 100 条里生效。
+- **修法**：
+  1. `GET /articles/meta` 加 `q`：`title LIKE ? ESCAPE '\'`，与 `book` / `cursor` 可叠加。
+  2. `server/articlePaging.ts` 的 `likePattern` 把 `%` `_` `\` 转义成字面量。
+  3. `useArticleBootstrap` 持搜索词，250ms 去抖后发请求；`catalogKey(scope, q)` 让
+     「书 + 搜索词」各用一份游标；`ArticlePicker` 改成受控（`query` / `onQueryChange`）。
+- **关键选择**：
+  - **搜索必须跟着数据走**：分页把数据切碎了，过滤也得放到切片的那一侧（服务端）。
+    客户端过滤只在「拿全了」的前提下成立，这个前提已经没了。
+  - **通配符转义不是小事**：`LIKE` 里 `%` 是通配符，不转义的话搜 `100%` 会命中整库 ——
+    用户看到的是「搜什么都出来」，比搜不到更难排查。
+  - **游标要按「范围 + 搜索词」分开**：否则搜索结果翻页会拿搜索的游标去翻全量，
+    表现为「加载更多之后混进一堆不相干的文章」。
+  - **去抖 250ms，清空立刻生效**：敲字时的请求既慢又浪费；但删掉搜索词还要等一次
+    往返就明显迟钝了。
+- **还没解决**：选择器仍无虚拟滚动 —— 搜索结果上限是「一页 100 条 + 手动加载更多」，
+  上千条命中时渲染仍会慢。
+  ~~服务端也没有 `LIKE` 的索引（`title` 上没建索引，十万级要靠 FTS5）~~
+  → **已纠正**：v15 / v16 补了 `idx_articles_catalog`，搜索实测 0.30ms（见 §24）。
+  `LIKE '%词%'` 的前缀通配符仍用不上 B 树，**正文搜索 / 十万级仍要 FTS5**（`TODO.md` T2）。
+
+---
+
+## 23. 日志 / 打印 / 浏览不再拉整库正文（2026-12-04）
+
+- **背景**：分页把首屏和目录都治了，但 `ReaderApp` 里还有一个 effect：
+  `if (journalOpen || exportOpen || browseAll || browseArticle) void ensureSavedFull()`。
+  也就是说——**打开学习日志、打印面板、全库浏览，就会把 1,033 篇的整份 payload 拉下来**。
+  实测 `articles.payload` 合计 **23.7MB**。
+- **先量再改**（临时脚本读 `data/xueba.db`，用完删）：
+
+  | 数据 | 行数 / 体积 |
+  |---|---|
+  | `articles` | 1,033 篇，payload 合计 **23.7MB** |
+  | `article_sentences` | 52,385 句，正文合计 **5.48MB** |
+  | `lang_points` | 3,293 条（其中 `at` 非空 **1,908** 条，涉及 39 篇） |
+  | `lang_point_terms` | 14,407 条 |
+  | **投影实际体量（量过）** | **2.09MB**（句子 JSON 414KB + 语言点 JSON 1,679KB + 结构 48KB） |
+
+  **第一版把这个数估成 0.44MB，实测 2.09MB —— 差 4.7 倍。** 当时只统计了「有 `at` 的句子文本
+  （19.3 万字符）+ 有 `at` 的部分词条（24.6 万字符）」，漏掉了三样东西：整句 `text` 是全文
+  而不是只有带语言点的那几个词、`lang_point_terms` 是**全部** 14,407 条、
+  以及 JSON 的键名/引号/括号开销（句子部分 JSON 414KB vs 文本 344KB）。
+  仍然比整库 payload 23.7MB 小 **11.3 倍**，债是还清了，但「差一个数量级」的说法要照着真数字说。
+
+  日志只需要「带语言点的那几句」，一条 translation / audio / reviewState 都不读；
+  打印索引和词库浏览更省 —— 只要 `id` / 标题 / 别名（**222KB 明文 / 40KB gzip**），
+  按篇归属在词库自带的 `articleEntries` 里，正文一条都不用。
+- **修法**：
+  1. `GET /articles/digest`（新）：只回「有语言点的文章 + 其中有语言点的句子 + 语言点七字段」。
+     SQL 先用 `WHERE EXISTS (SELECT 1 FROM lang_points …)` 筛文章，再按这页的 id 分三次查
+     `article_sentences` / `lang_points` / `lang_point_terms`。
+  2. `core/articleDigest.ts`：客户端同构实现（离线兜底 + `toJournalArticles` 形状转换），
+     `parseDigestLimit` / 游标口径由 `articleDigest.contract.test.ts` 与服务端钉死。
+  3. `useArticleProjection`：`digest`（日志 / 自动补全）+ `catalog`（打印 / 浏览）
+     + `fullEnabled`（只有导出才 `ensureSavedFull()`），三者由调用方按 URL 面板状态开关。
+  4. `useReaderViewData` 吃 `digest` / `catalog`，日志与打印索引都不再需要整份正文。
+- **关键选择**：
+  - **两步 SQL 不做 JOIN**：一篇几十句、每句又几条语言点，JOIN 行数翻几倍，
+    `LIMIT` 要按「篇」数就很别扭；先取一页文章 id，再按 id 查三次更直白也更稳定。
+  - **先筛 `EXISTS lang_points`**：没语言点的文章对日志零贡献，放进页里只会挤掉有用的那几篇。
+  - **`null` 与空数组分开**：`null` = 还没拉到（调用方回退当前页），
+    空数组 = 全库真的没有。混用会让「全库确实没语言点」被当成「没加载」而回退成全量。
+  - **投影按面板开关触发，拉过就不重拉**：否则每次关掉再打开都重扫一遍。
+  - **门禁 R10 兜住**：`src/reader/` 下出现 `ensureSavedFull(` 或 `.list()` 直接失败，
+    白名单只有 `useArticleBootstrap`（定义 + 老服务端兜底）、`exportFiles`（导出）、
+    `backupIO`（整库导入）。这类退化不报错，只能靠门禁。
+- **还没解决**：`HybridArticleRepo.list()` 仍是「老服务端 / 离线」的全量兜底路径；
+  导出备份 / 导出文章包仍然要整份正文（本来就该要）；选择器虚拟滚动与 FTS5 仍在债上。
+
+---
+
+## 24. 目录查询 90ms → 0.4ms：宽表扫描与覆盖索引（2026-12-04 同日第三轮）
+
+**症状**：目录翻页和标题搜索在 1,033 篇上各要 **90ms**。上一轮我以为「搜索慢是因为
+`title` 没索引 / 没有 FTS5」，**这个判断是错的**。
+
+**定位手法（比猜有用）**：固定表和数据，只改 `SELECT` 的列，看耗时跳变点。
+
+| 语句 | 耗时 | 查询计划 |
+|---|---|---|
+| `SELECT id FROM articles` | 0.45ms | `SCAN articles USING COVERING INDEX sqlite_autoindex_articles_1` |
+| `SELECT title FROM articles` | **92.2ms** | `SCAN articles` |
+| `SELECT id, title FROM articles` | **92.3ms** | `SCAN articles` |
+| `WHERE title LIKE '%zzz%'`（0 命中） | **91.8ms** | `SCAN articles` |
+| `WHERE LENGTH(title) > 0`（不 LIKE） | **90.7ms** | `SCAN articles` |
+
+→ 拿到 `title` 就 90ms，与 `LIKE`、`ORDER BY` 全都无关。**因为 `articles` 是
+一行装整份 payload 的宽表（25.0MB / 6306 页），任何非索引列都要回表读数据页。**
+
+**修法**：`SCHEMA_V15` 建表达式索引（0.13MB）
+```sql
+CREATE INDEX IF NOT EXISTS idx_articles_catalog ON articles(
+  COALESCE(created_at, updated_at), title, id, book, source_key
+);
+```
+真实库副本实测：目录第一页 92.1 → **17.5ms**；第 2 页 keyset 91.7 → **17.8ms**；
+标题搜索 90.2 → **0.4ms**。迁移 1.6s，库 94.4 → 94.5MB。
+
+**但 17.5ms 不是终点 —— v16 才是。** 只看上面的数字会以为「17ms 已经是索引的极限」，
+其实那是**回表**的价钱：v15 的索引里没有 `created_at` / `updated_at`，而目录行**要返回**它们，
+于是每命中一行都得回数据页取这两列。查询计划当时是 `SCAN articles USING INDEX`（有索引但仍回表），
+不是 `USING COVERING INDEX`。v16 先 `DROP` 再重建同名索引、把这两列追加进去：
+
+```sql
+DROP INDEX IF EXISTS idx_articles_catalog;
+CREATE INDEX idx_articles_catalog ON articles(
+  COALESCE(created_at, updated_at), title, id, book, source_key, created_at, updated_at
+);
+```
+
+| 查询 | 无索引 | v15（`USING INDEX`，回表） | v16（`USING COVERING INDEX`） |
+|---|---|---|---|
+| 目录第一页 | 92.1ms | 17.5ms | **0.11ms** |
+| 目录第 2 页（keyset） | 91.7ms | 17.8ms | **0.13ms** |
+| 标题搜索 `%econom%` | 90.2ms | 0.4ms | **0.30ms** |
+
+索引 0.13MB → 0.18MB —— **多花 0.05MB 换 160 倍**。
+
+**四个关键选择**
+- **表达式索引必须逐字复刻排序键**：`COALESCE(created_at, updated_at)` 一旦和
+  `server/articlePaging.ts` 的 `META_ORDER_KEY` 写法不一致，SQLite 认不出来，
+  立刻退回 `USE TEMP B-TREE FOR ORDER BY`。**改排序键 = 必须同步改索引 + 改测试。**
+- **索引必须把 SELECT 要返回的列全带上**：`book` / `source_key` 带了，`created_at` /
+  `updated_at` 漏了 —— 就这一处遗漏让 0.11ms 变成 17.7ms。**「能不能只用索引」是二值的，
+  少一列就整体作废**，不存在「差不多」。
+- **重建同名索引必须显式 `DROP`**：`CREATE INDEX` 遇到已存在的同名索引会直接跳过，
+  **不会改列**。所以 v16 是 `DROP` + `CREATE`，不是 `IF NOT EXISTS`。这也是为什么不能直接把
+  新列写进 v15 —— 已经跑过 v15 的库拿不到新列。
+- **测试盯查询计划，不盯毫秒**：`server/sqliteStore.catalogIndex.test.ts` 断言计划里出现
+  **`USING COVERING INDEX idx_articles_catalog`** 且没有 `TEMP B-TREE`。注意断言里必须有
+  `COVERING` —— 只写 `USING INDEX` 的话，v15 那种回表状态也会通过（我们就是这么放过它的）。
+  毫秒数随机器和页缓存抖动，计划不会 —— 这是「性能断言」唯一稳得住的形式。
+
+**没解决的**：`title LIKE '%词%'` 的前缀通配符仍然用不上 B 树，快是因为只扫索引页
+（0.18MB）而不是数据页（25MB），**不等于有了全文索引**。正文搜索 / 十万级仍要 FTS5
+（`TODO.md` T2，触发条件 > 2 万篇）。
+
+**教训**：**「慢」先量再猜。** 我上一轮凭直觉把 90ms 归因到「没索引、没 FTS5」，
+结果建 FTS5 的计划其实是浪费 —— 真正的病是宽表回表。一行 `EXPLAIN QUERY PLAN` 就能省掉
+一次错误的重构。
+
+---
+
+## 25. 日志打开的 120ms：`EXISTS` 的索引列顺序（2026-12-04 同日第四轮）
+
+**症状**：目录已经做到 0.1ms 了，但点开「学习日志」还要 **120.6ms**。1,033 篇里只有
+**63 篇**有语言点、3,122 句、3,293 条语言点、14,407 条词条。
+**定位手法**：同一份 payload 分四段计时（篇目录 / 句子 / 语言点 / 词条）+ JSON + gzip。
+
+| 段 | 耗时 | 行数 |
+|---|---|---|
+| 篇目录（`EXISTS lang_points`） | 15.0ms | 63 |
+| **句子（`EXISTS lang_points` 按 `article_id + sentence_id`）** | **40.1ms** | 3,122 |
+| 语言点（按 `article_id IN`） | 11.4ms | 3,293 |
+| 词条（按 `lang_point_id IN`） | 46.5ms | 14,407 |
+| `JSON.stringify` | 7.6ms | — |
+| gzip | 67.8ms | — |
+
+**病根**：句子那段查的是
+```sql
+SELECT s.id, s.text FROM article_sentences s WHERE s.article_id IN (...)
+  AND EXISTS (SELECT 1 FROM lang_points lp
+              WHERE lp.article_id = s.article_id AND lp.sentence_id = s.id)
+```
+`lang_points` 上只有 `idx_lang_points_sentence(sentence_id)` 和 `idx_lang_points_article(article_id)`
+**两个单列索引**。`EXISTS` 只能挑一个用：按 `sentence_id` 找回来之后，还得回表核对
+`lp.article_id = s.article_id` 成不成立 —— 计划是 `USING INDEX`（回表），40ms。
+
+**修法**：`SCHEMA_V17` 建一个**把两个谓词列按查询顺序排好的**复合索引
+```sql
+CREATE INDEX IF NOT EXISTS idx_lang_points_article_sentence ON lang_points(
+  article_id, sentence_id, ordinal, id, source, structure, grammar, at
+);
+```
+计划变成 `USING COVERING INDEX`，句子段 40.1 → **15.0ms**；末尾那几个列顺带让紧接的语言点查询
+也免回表（11.4 → 9.9ms）。**整份投影的 SQL + 映射 120.6 → 81.2ms**，索引 1.15MB，建它 17ms。
+
+**但这 81.2ms 不是终点，剩下的账要摊开看**（否则下次又会以为「加了索引就该快」）：
+篇目录 0.2 + 句子 15.0 + 语言点 8.6 + **词条 32.5** + JSON 7.5 ≈ 64ms，行映射约 17ms。
+**词条段现在是最大一块，见下面「刻意没优化的」那一节。**
+
+**HTTP 层另外还有约 50ms**：`limit=200` 的响应体 **2159KB**，gzip 之后 642KB，
+首次压缩 66ms，之后靠 `contentKey`（内容 sha1）缓存命中。连打 8 次实测
+180 → 144 → 138 → 143 → 133 → 121 → 146 → 131ms，body 三次 sha1 完全一致 ——
+缓存在工作，剩下的就是这个量级。
+
+
+**三个关键选择**
+- **`article_id` 必须在前、`sentence_id` 在后**：这里两个谓词都是等值比较，B 树只用得上
+  前缀。查询外层已经按 `article_id IN (...)` 过滤了一批文章，`EXISTS` 是「给定文章找句子」，
+  所以先 `article_id` 能直接落到连续区间。**换成 `(sentence_id, article_id)` 就等于没改** ——
+  那正是原来那条单列索引的处境。
+- **索引列要覆盖 `EXISTS` 和后续 SELECT 用到的全部列**：`source` / `structure` / `grammar` /
+  `at` 是紧接着语言点查询要返回的。不带上就只省了句子那次回表，语言点那次照旧 11ms。
+- **测试仍然只盯计划**：`server/sqliteStore.digestIndex.test.ts` 断言
+  `USING COVERING INDEX idx_lang_points_article_sentence` 且无 `TEMP B-TREE`，
+  另加一条「从 v16 升级到 v17」的迁移用例（先 `DROP INDEX` + `PRAGMA user_version = 16`，
+  `ensureSchema` 之后计划必须变覆盖）。
+
+**刻意没优化的：词条那 30–47ms。** `lang_point_terms` 要按 `lang_point_id IN (3293 个 id)` 取
+14,407 行 —— 但 **14,407/14,407，结果就是整张表**。也就是说这几十毫秒里有大量索引 seek 是白做的。
+（同一段多次实测在 32–47ms 之间浮动，取决于页缓存冷热；取最差值当上界。）
+把能想到的都试了一遍（都在真实库副本上量过）：
+
+| 方案 | 耗时 | 结论 |
+|---|---|---|
+| 现状 `IN (3293 个 id)` + `ORDER BY` | 33–47ms | — |
+| 去掉 `ORDER BY` 全表扫 | 16ms | 但顺序就不保证了，JS 侧还得重排 |
+| 按 `article_id` 前缀范围扫（63 段 `OR`） | 59ms | 优化器放弃索引、退成 `SCAN`，**更慢** |
+| 临时表 JOIN | 118ms | **更差** |
+| `group_concat` 按 `(lp, kind)` 预聚合 | 46ms | 行数减半但没省时间（14,407 → 7,158 行） |
+| 给 `lang_point_terms` 加 `article_id` 冗余列 + 索引 | **21.8ms** | 回填 54ms、索引 +1.8MB，**只赚 12ms** |
+
+最后一项能治本，但要动表结构、动投影写入、动离线兜底，**换 12ms 不值得**。
+记在 `TODO.md` T5，触发条件是词条规模再涨一个量级（比如 > 5 万条）或投影超过 200ms。
+
+**教训**：**索引不是「有就行」，列顺序和覆盖范围都是硬约束。** 这一轮两条索引（v16、v17）
+都是同一个病：**索引在，但没让查询「只在索引里完成」** —— 一次是漏了返回列，一次是谓词列顺序。
+两次的症状都是「慢 20–40 倍」，两次的修法都不改一行 SQL。所以：
+**看到「已有索引还慢」，第一件事是 `EXPLAIN QUERY PLAN` 看有没有 `COVERING`。**
+
 
 ---
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isOfflineTtsVoice } from '../../core/ttsVoices'
 import type { WordTiming } from '../../core/ttsTiming'
-import { fetchTimings, timingKey } from '../../adapters/ttsCache'
+import { fetchTimings, timingKey, ttsAudioUrl } from '../../adapters/ttsCache'
 import { playBrowserSpeech } from './browserSpeech'
 
 /** 当前正在朗读的句子：文本 + 逐词时间 + 已播到哪（毫秒）。 */
@@ -227,7 +227,7 @@ export function useTtsMedia({ voice, onFallback }: UseTtsMediaOptions) {
       }
       try {
         a.pause()
-        a.src = `/api/tts?voice=${encodeURIComponent(voiceRef.current)}&text=${encodeURIComponent(t)}`
+        a.src = ttsAudioUrl(voiceRef.current, t)
         a.playbackRate = rate
         const p = a.play()
         if (p && typeof p.catch === 'function') {

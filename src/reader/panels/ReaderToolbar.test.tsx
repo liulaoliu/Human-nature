@@ -53,6 +53,8 @@ function props(over: Partial<ReaderToolbarProps> = {}): ReaderToolbarProps {
     savedHasMore: false,
     savedLoadingMore: false,
     onLoadMoreSaved: noop,
+    savedQuery: '',
+    onSavedQueryChange: noop,
     shownKeys: [],
     currentValue: '',
     onPickArticle: noop,
@@ -111,7 +113,7 @@ function props(over: Partial<ReaderToolbarProps> = {}): ReaderToolbarProps {
     studiedCount: 7,
     dailyGoal: 20,
     libraryCount: 88,
-    fontSize: 'md',
+    fontSize: 18,
     onFontSizeChange: noop,
     bold: false,
     onBoldChange: noop,
@@ -340,21 +342,47 @@ describe('ReaderToolbar：编辑态与显示设置', () => {
     expect(onCleanupEdit).toHaveBeenCalled()
   })
 
-  it('显示设置：字号/加粗/衬线/护眼', () => {
+  it('显示设置：字号滑杆/加减步进/加粗/衬线/护眼', () => {
     const onFontSizeChange = vi.fn()
     const onBoldChange = vi.fn()
     const onSerifChange = vi.fn()
     const onEyeChange = vi.fn()
-    renderInRouter(
+    const { rerender } = renderInRouter(
       <ReaderToolbar
-        {...props({ onFontSizeChange, onBoldChange, onSerifChange, onEyeChange })}
+        {...props({ fontSize: 18, onFontSizeChange, onBoldChange, onSerifChange, onEyeChange })}
       />,
     )
-    fireEvent.change(screen.getByTitle('正文字号'), { target: { value: 'lg' } })
+    const range = screen.getByTitle('正文字号') as HTMLInputElement
+    expect(range.value).toBe('18')
+    expect(range.min).toBe('12')
+    expect(range.max).toBe('32')
+    expect(range.step).toBe('0.5')
+    expect(screen.getByText('18px')).toBeTruthy()
+    fireEvent.change(range, { target: { value: '21.5' } })
+    expect(onFontSizeChange).toHaveBeenLastCalledWith(21.5)
+    fireEvent.click(screen.getByRole('button', { name: '增大字号' }))
+    expect(onFontSizeChange).toHaveBeenLastCalledWith(18.5)
+    fireEvent.click(screen.getByRole('button', { name: '减小字号' }))
+    expect(onFontSizeChange).toHaveBeenLastCalledWith(17.5)
+
+    rerender(
+      <ReaderToolbar
+        {...props({ fontSize: 12, onFontSizeChange, onBoldChange, onSerifChange, onEyeChange })}
+      />,
+    )
+    expect((screen.getByRole('button', { name: '减小字号' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '增大字号' }) as HTMLButtonElement).disabled).toBe(false)
+
+    rerender(
+      <ReaderToolbar
+        {...props({ fontSize: 32, onFontSizeChange, onBoldChange, onSerifChange, onEyeChange })}
+      />,
+    )
+    expect((screen.getByRole('button', { name: '增大字号' }) as HTMLButtonElement).disabled).toBe(true)
+
     fireEvent.click(screen.getByLabelText('加粗'))
     fireEvent.click(screen.getByLabelText('衬线'))
     fireEvent.click(screen.getByLabelText('护眼'))
-    expect(onFontSizeChange).toHaveBeenCalledWith('lg')
     expect(onBoldChange).toHaveBeenCalledWith(true)
     expect(onSerifChange).toHaveBeenCalledWith(true)
     expect(onEyeChange).toHaveBeenCalledWith(true)

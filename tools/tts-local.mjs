@@ -1,15 +1,16 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, statSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pickKokoroDevice, prepareKokoroDmlModelDir } from './kokoro-dml.mjs'
 
 /**
- * TTS 的本机离线引擎：Windows 系统语音（SAPI）与 Piper。
+ * TTS 的本机离线引擎：Windows 系统语音（SAPI）、Kokoro（ONNX）与 Piper。
  *
- * 从 `tts-core.mjs` 抽出来的原因：这两块都是「找到本机程序 → 起子进程 → 等它写出音频文件」，
- * 只在 win32 / 装了 Piper 的机器上有意义，跟 Edge 在线合成、缓存、降级策略是两套东西。
- * 这里只管调用本机引擎，不做缓存、不排队、不管降级。
+ * 从 `tts-core.mjs` 抽出来的原因：这些都是「找到本机模型 / 程序 → 合成音频文件」，
+ * 跟 Edge 在线合成、缓存、降级策略是两套东西。这里只管调用本机引擎，不做缓存、不排队、不管降级。
  */
 
 export const SAPI_PREFIX = 'sapi:'
@@ -42,6 +43,52 @@ export const PIPER_VOICES = [
     id: 'local:piper-gb-northern',
     name: 'Piper 英音 Northern',
     model: 'en_GB-northern_english_male-medium',
+    gender: 'Male',
+    lang: 'en-GB',
+  },
+]
+
+/** Kokoro 离线音色（ONNX 模型 + kokoro-js 自带语音向量）；模型就绪时才出现在下拉里。 */
+export const KOKORO_VOICES = [
+  {
+    id: 'local:kokoro-us-heart',
+    name: 'Kokoro 美音 Heart',
+    voiceId: 'af_heart',
+    gender: 'Female',
+    lang: 'en-US',
+  },
+  {
+    id: 'local:kokoro-us-bella',
+    name: 'Kokoro 美音 Bella',
+    voiceId: 'af_bella',
+    gender: 'Female',
+    lang: 'en-US',
+  },
+  {
+    id: 'local:kokoro-us-nicole',
+    name: 'Kokoro 美音 Nicole',
+    voiceId: 'af_nicole',
+    gender: 'Female',
+    lang: 'en-US',
+  },
+  {
+    id: 'local:kokoro-us-michael',
+    name: 'Kokoro 美音 Michael',
+    voiceId: 'am_michael',
+    gender: 'Male',
+    lang: 'en-US',
+  },
+  {
+    id: 'local:kokoro-gb-emma',
+    name: 'Kokoro 英音 Emma',
+    voiceId: 'bf_emma',
+    gender: 'Female',
+    lang: 'en-GB',
+  },
+  {
+    id: 'local:kokoro-gb-george',
+    name: 'Kokoro 英音 George',
+    voiceId: 'bm_george',
     gender: 'Male',
     lang: 'en-GB',
   },
@@ -243,7 +290,7 @@ function piperModelPath(model) {
 
 let piperCache = null
 /** 已安装模型的 Piper 音色；模型不存在就不显示。 */
-function listPiperVoices() {
+export function listPiperVoices() {
   if (piperCache) return piperCache
   if (!findPiper()) {
     piperCache = []
@@ -255,16 +302,168 @@ function listPiperVoices() {
   return piperCache
 }
 
-/** 顶栏下拉的离线音色：只有 Piper。 */
+// ---- local（离线，Kokoro ONNX） ----
+const REPO_KOKORO_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '.kokoro')
+const KOKORO_MODEL_FILES = [
+  'config.json',
+  'tokenizer.json',
+  'tokenizer_config.json',
+  join('onnx', 'model_quantized.onnx'),
+]
+const nodeRequire = createRequire(import.meta.url)
+
+/** Kokoro 模型目录：环境变量 KOKORO_MODEL_DIR → 仓库自带 `<repo>/.kokoro/model`（已 gitignore）。 */
+function kokoroModelDir() {
+  const env = process.env.KOKORO_MODEL_DIR?.trim()
+  return env || join(REPO_KOKORO_DIR, 'model')
+}
+
+function hasKokoroPackage() {
+  try {
+    nodeRequire.resolve('kokoro-js')
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Kokoro 离线引擎为什么可用 / 不可用：给 `/api/tts/engines` 的 `local.reason` 与排障用。 */
+export function kokoroStatus() {
+  if (!hasKokoroPackage()) return 'no-package'
+  const dir = kokoroModelDir()
+  if (!existsSync(dir)) return 'no-model-dir'
+  return KOKORO_MODEL_FILES.every((f) => existsSync(join(dir, f))) ? 'ok' : 'no-models'
+}
+
+let kokoroCache = null
+/** 已就绪模型的 Kokoro 音色（语音向量随 kokoro-js 包分发，模型文件缺失就不显示）。 */
+export function listKokoroVoices() {
+  if (kokoroCache !== null) return kokoroCache
+  kokoroCache =
+    kokoroStatus() === 'ok'
+      ? KOKORO_VOICES.map(({ id, name, gender, lang }) => ({ id, name, gender, lang }))
+      : []
+  return kokoroCache
+}
+
+let kokoroTts = null
+let kokoroLoading = null
+let kokoroQueue = Promise.resolve()
+let kokoroDeviceUsed = null
+let kokoroWarmPromise = null
+
+/** DirectML 改写模型缓存目录（默认 `.kokoro/dml-model`，已 gitignore）。 */
+function kokoroDmlDir() {
+  const env = process.env.KOKORO_DML_MODEL_DIR?.trim()
+  return env || join(REPO_KOKORO_DIR, 'dml-model')
+}
+
+async function loadKokoroOnDevice(device) {
+  const { KokoroTTS } = await import('kokoro-js')
+  const sourceDir = kokoroModelDir()
+  const modelDir = device === 'dml' ? prepareKokoroDmlModelDir(sourceDir, kokoroDmlDir()).dir : sourceDir
+  const modelPath = modelDir.replace(/\\/g, '/')
+  return KokoroTTS.from_pretrained(modelPath, { dtype: 'q8', device })
+}
+
+async function warmupKokoroTts(tts) {
+  const audio = await tts.generate('Hi.', { voice: 'af_heart' })
+  if (Buffer.from(audio.toWav()).length <= 44) throw new Error('kokoro warmup produced empty audio')
+}
+
+async function loadKokoro() {
+  if (kokoroTts) return kokoroTts
+  if (!kokoroLoading) {
+    kokoroLoading = (async () => {
+      const status = kokoroStatus()
+      if (status !== 'ok') throw new Error(`kokoro not ready: ${status}`)
+      if (pickKokoroDevice() === 'dml') {
+        try {
+          const tts = await loadKokoroOnDevice('dml')
+          // DirectML 首次推理要编译内核；顺便把图/驱动不兼容在预热阶段暴露出来。
+          // 失败（无 GPU / 驱动 / 模型版本不对）就回退 CPU，不影响其他逻辑。
+          await warmupKokoroTts(tts)
+          kokoroTts = tts
+          kokoroDeviceUsed = 'dml'
+          console.info('[tts] Kokoro 使用 DirectML 加速')
+          return tts
+        } catch (e) {
+          console.warn(`[tts] Kokoro DirectML 不可用，回退 CPU：${e && e.message ? e.message : e}`)
+        }
+      }
+      const tts = await loadKokoroOnDevice('cpu')
+      kokoroTts = tts
+      kokoroDeviceUsed = 'cpu'
+      return tts
+    })().catch((e) => {
+      kokoroLoading = null
+      throw e
+    })
+  }
+  return kokoroLoading
+}
+
+/**
+ * 服务启动后预热 Kokoro（加载模型 + 初始化 espeak/推理内核）。
+ * DirectML 首次推理本来要现编译，预热过第一次点击就不用再等几秒。
+ * `KOKORO_DEVICE=cpu` 可强制 CPU；默认 Windows 尝试 DirectML，失败自动回退。
+ */
+export function warmKokoro() {
+  if (kokoroStatus() !== 'ok') return Promise.resolve(false)
+  if (kokoroWarmPromise) return kokoroWarmPromise
+  kokoroWarmPromise = (async () => {
+    const tts = await loadKokoro()
+    if (kokoroDeviceUsed !== 'dml') {
+      const job = kokoroQueue.then(() => warmupKokoroTts(tts))
+      kokoroQueue = job.catch(() => {})
+      await job
+    }
+    return true
+  })().catch((e) => {
+    kokoroWarmPromise = null
+    console.warn(`[tts] Kokoro 预热失败：${e && e.message ? e.message : e}`)
+    return false
+  })
+  return kokoroWarmPromise
+}
+
+/**
+ * 用 Kokoro 把文本合成到 wav（模型缺失/加载失败时 reject，由上层降级处理）。
+ * 同一进程共用一个模型实例；生成串行排队，避免并发请求同时跑 ONNX 推理吃爆内存。
+ */
+export function synthKokoro(text, voiceId, outWav) {
+  const run = async () => {
+    const tts = await loadKokoro()
+    const audio = await tts.generate(text, { voice: voiceId })
+    const wav = Buffer.from(audio.toWav())
+    if (wav.length <= 44) throw new Error('kokoro produced empty audio')
+    writeFileSync(outWav, wav)
+  }
+  const job = kokoroQueue.then(run, run)
+  kokoroQueue = job.catch(() => {})
+  return job
+}
+
+/** 顶栏下拉的离线音色：Kokoro 优先（新引擎），其次 Piper。 */
 export function listLocalVoices() {
-  return listPiperVoices()
+  return [...listKokoroVoices(), ...listPiperVoices()]
 }
 
 /**
  * 本机离线引擎为什么不可用 —— 给 `/api/tts/engines` 与排障用。
  *
  * 之前这个信息完全不可见：`listLocalVoices()` 返回空数组，前端只是「不显示那一组」，
- * 看起来像功能没接上，实际是三条路之一断了（没装 / 没模型 / 目录没找到）。
+ * 看起来像功能没接上，实际是路径 / 模型 / 依赖之一断了。
+ * 任一引擎有可用音色就是 ok；都没装时优先报 Kokoro（模型目录），其次 Piper。
+ */
+export function localStatus() {
+  if (listLocalVoices().length) return 'ok'
+  const kokoro = kokoroStatus()
+  return kokoro === 'no-package' ? piperStatus() : kokoro
+}
+
+/**
+ * 本机 Piper 离线引擎为什么不可用 —— 给 `/api/tts/engines` 与排障用。
  */
 export function piperStatus() {
   if (!findPiper()) return 'no-binary'

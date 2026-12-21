@@ -17,6 +17,8 @@ function source(over: Partial<Parameters<typeof savedCatalogModel>[0]> = {}) {
     savedHasMore: false,
     savedLoadingMore: false,
     loadMoreSaved: noop,
+    savedQuery: '',
+    setSavedQuery: noop,
     ...over,
   }
 }
@@ -44,5 +46,13 @@ describe('savedCatalogModel（已保存目录的视图模型）', () => {
     savedPaging.onLoadMore()
     expect(onScopeChange).toHaveBeenCalledWith('单篇')
     expect(onLoadMore).toHaveBeenCalledTimes(1)
+  })
+
+  it('搜索词也按字段搬运，回调原样接线（搜索本身在服务端做，这一层不查）', () => {
+    const onQueryChange = vi.fn()
+    const { savedPaging } = savedCatalogModel(source({ savedQuery: 'green', setSavedQuery: onQueryChange }))
+    expect(savedPaging.query).toBe('green')
+    savedPaging.onQueryChange('tech')
+    expect(onQueryChange).toHaveBeenCalledWith('tech')
   })
 })

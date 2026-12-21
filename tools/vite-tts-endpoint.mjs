@@ -1,4 +1,5 @@
 import { handleTts, resolveTtsCacheDir } from './tts-core.mjs'
+import { warmKokoro } from './tts-local.mjs'
 import { allowLocalRequest } from '../server/sameOrigin.ts'
 
 /**
@@ -13,6 +14,7 @@ export function ttsEndpointPlugin() {
     name: 'shadowing-tts-endpoint',
     configureServer(server) {
       const cacheDir = resolveTtsCacheDir(server.config.root)
+      if (!process.env.VITEST && process.env.KOKORO_WARMUP !== '0') void warmKokoro()
       server.middlewares.use((req, res, next) => {
         const path = (req.url || '').split('?')[0]
         if (!path.startsWith('/api/tts')) return next()

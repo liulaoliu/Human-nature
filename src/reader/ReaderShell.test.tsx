@@ -18,7 +18,7 @@ describe('ReaderShell', () => {
     const sideRef = createRef<HTMLElement>()
     const utils = render(
       <ReaderShell
-        fontSize="lg"
+        fontSize={20.5}
         bold
         serif
         examActive
@@ -43,7 +43,8 @@ describe('ReaderShell', () => {
   it('按 工具栏 → 正文 → 侧栏 的顺序渲染，并带页级 class', () => {
     const { container, sideRef } = setup()
     const root = container.firstElementChild as HTMLElement
-    expect(root.className).toBe('reader size-lg weight-bold font-serif exam studying')
+    expect(root.className).toBe('reader weight-bold font-serif exam studying')
+    expect(root.style.getPropertyValue('--read')).toBe('20.5px')
 
     const main = container.querySelector('main.reader-main') as HTMLElement
     const toolbar = screen.getByText('toolbar')
@@ -74,7 +75,7 @@ describe('ReaderShell', () => {
     expect(container.querySelector('.toast')).toBeNull()
     rerender(
       <ReaderShell
-        fontSize="md"
+        fontSize={18}
         bold={false}
         serif={false}
         examActive={false}
@@ -99,7 +100,7 @@ describe('ReaderShell', () => {
     expect(container.querySelector('[role="status"]')).toBeNull()
     rerender(
       <ReaderShell
-        fontSize="md"
+        fontSize={18}
         bold={false}
         serif={false}
         examActive={false}

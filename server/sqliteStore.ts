@@ -7,6 +7,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { SCHEMA_VERSION } from './sqliteSchema.ts'
 import {
   encodeCursor,
+  likePattern,
   META_BOOK_KEY,
   META_ORDER_KEY,
   type ArticleMetaPage,
@@ -14,6 +15,8 @@ import {
   type BookSummary,
   type MetaCursor,
 } from './articlePaging.ts'
+import type { ArticleDigestPage } from './articleDigest.ts'
+import { listArticleDigestPage as listDigestPage } from './sqliteArticleDigest.ts'
 import { backupBeforeMigration } from './sqliteBackup.ts'
 import { ensureSchema } from './sqliteMigrations.ts'
 import {
@@ -297,9 +300,21 @@ export interface Store {
     book?: string
     cursor?: MetaCursor | null
     limit: number
+    /** 标题搜索词（已 trim、已截断）；空 / 缺省 = 不搜。 */
+    q?: string
   }): ArticleMetaPage
   /** 书目录 + 每本文章数（`GROUP BY book`），按书名排，「没归书」的单独算一类。 */
   listArticleBooks(): BookSummary[]
+  /**
+   * 一页**语言点投影**（不含正文其余字段）。
+   *
+   * 学习日志 / 打印索引 / 跨文章自动补全要「扫全库」，但只需要「哪句、原文、语言点」；
+   * 整份 payload 是 23.7MB，这份投影只取带语言点的句子（本机实测 2.1MB）。
+   * 排序与游标和目录分页同一套，翻页不会因为有人保存文章而错位。
+   *
+   * 只返回**有语言点**的文章 —— 没语言点的对日志毫无贡献，白占一页的额度。
+   */
+  listArticleDigestPage(opts: { cursor?: MetaCursor | null; limit: number }): ArticleDigestPage
   getArticle(id: string): unknown
   saveArticle(article: unknown): void
   removeArticle(id: string): void
@@ -586,13 +601,19 @@ export function openStore(dbPath: string): Store | null {
        *   · `book = ?` → 这一本；
        *   · 不加条件 → 全部。
        */
-      listArticleMetaPage({ book, cursor = null, limit }) {
+      listArticleMetaPage({ book, cursor = null, limit, q = '' }) {
         const where: string[] = []
         const params: (string | number)[] = []
         if (book !== undefined) {
           // 空串 = 没归书：NULL / '' / 纯空白都算（和书目录的 GROUP BY 同一个表达式）。
           where.push(book === '' ? `${META_BOOK_KEY} IS NULL` : `${META_BOOK_KEY} = ?`)
           if (book !== '') params.push(book)
+        }
+        if (q) {
+          // 标题搜索：`LIKE` 默认对 ASCII 不区分大小写，对中文无影响（本来就没有大小写）。
+          // `%` / `_` 由 likePattern 转义，`ESCAPE '\'` 必须显式加，否则用户搜 `100%` 会搜出所有。
+          where.push("title LIKE ? ESCAPE '\\'")
+          params.push(likePattern(q))
         }
         if (cursor) {
           // keyset：从上一页最后一行**之后**继续。三元组按 ORDER BY 的列逐个比，
@@ -638,6 +659,10 @@ export function openStore(dbPath: string): Store | null {
           .prepare('SELECT payload, created_at FROM articles ORDER BY updated_at DESC')
           .all()
           .map((r) => articleWithCreatedAt(parsePayload(String(r.payload)), r.created_at))
+      },
+      // 一页语言点投影 —— 实现在 sqliteArticleDigest.ts（本文件已顶到上帝文件门禁）。
+      listArticleDigestPage({ cursor = null, limit }) {
+        return listDigestPage(db, { cursor, limit })
       },
       getArticle(id) {
         const row = db.prepare('SELECT payload, created_at FROM articles WHERE id = ?').get(String(id))

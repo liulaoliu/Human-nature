@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { decodeMetaCursor, encodeMetaCursor, normalizeBook } from './articleMetaPaging'
+import { decodeMetaCursor, encodeMetaCursor, normalizeBook, normalizeQuery, META_QUERY_MAX } from './articleMetaPaging'
 import { META_PAGE_LIMIT_DEFAULT, META_PAGE_LIMIT_MAX } from './articleMetaPaging'
 import {
   decodeCursor,
   encodeCursor,
   META_PAGE_LIMIT_DEFAULT as SERVER_DEFAULT,
   META_PAGE_LIMIT_MAX as SERVER_MAX,
+  META_QUERY_MAX as SERVER_QUERY_MAX,
+  parseQuery,
 } from '../../server/articlePaging.ts'
 
 /**
@@ -51,5 +53,12 @@ describe('目录分页：客户端与服务端同源', () => {
       expect(normalizeBook(raw)).toBe('')
     }
     expect(normalizeBook(' Book A ')).toBe('Book A')
+  })
+
+  it('搜索词归一两边同口径（trim + 同一个长度上限）', () => {
+    expect(META_QUERY_MAX).toBe(SERVER_QUERY_MAX)
+    for (const raw of ['', '   ', null, undefined, '  green  ', 'x'.repeat(500)]) {
+      expect(normalizeQuery(raw)).toBe(parseQuery(raw))
+    }
   })
 })

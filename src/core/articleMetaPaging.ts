@@ -61,6 +61,34 @@ export function filterMetaByBook(
   return metas.filter((m) => normalizeBook(m.book) === want)
 }
 
+/** 搜索词归一：去首尾空白、截断（服务端 `parseQuery` 同一口径）。 */
+export const META_QUERY_MAX = 80
+
+export function normalizeQuery(q: string | null | undefined): string {
+  if (q == null) return ''
+  return q.trim().slice(0, META_QUERY_MAX)
+}
+
+/**
+ * 标题是否命中搜索词（**不区分大小写**）。
+ *
+ * 服务端用 `title LIKE '%…%'`（SQLite 的 LIKE 对 ASCII 不区分大小写），
+ * 离线兜底必须同口径，否则「在线搜到 3 条、断网搜到 1 条」。
+ * 中文没有大小写，`toLowerCase` 对它无影响。
+ */
+export function matchTitle(title: string, q: string): boolean {
+  const needle = q.trim().toLowerCase()
+  if (!needle) return true
+  return title.toLowerCase().includes(needle)
+}
+
+/** 按搜索词过滤标题（`''` / 不传 = 全留）。 */
+export function filterMetaByQuery(metas: readonly ArticleMeta[], q: string | null | undefined): ArticleMeta[] {
+  const needle = normalizeQuery(q)
+  if (!needle) return [...metas]
+  return metas.filter((m) => matchTitle(m.title, needle))
+}
+
 /**
  * 书目录：每本多少篇，按书名排，没归书的（`null`）排最后。
  *
@@ -139,10 +167,10 @@ function startAfter(sorted: readonly ArticleMeta[], cursor: MetaCursor): number 
  */
 export function pageMeta(
   metas: readonly ArticleMeta[],
-  opts: { book?: string; cursor?: string | null; limit: number },
+  opts: { book?: string; cursor?: string | null; limit: number; q?: string },
 ): ArticleMetaPage {
   const limit = Math.max(1, Math.min(Math.floor(opts.limit) || META_PAGE_LIMIT_DEFAULT, META_PAGE_LIMIT_MAX))
-  const sorted = filterMetaByBook(metas, opts.book).sort(compareMeta)
+  const sorted = filterMetaByQuery(filterMetaByBook(metas, opts.book), opts.q).sort(compareMeta)
   const cursor = decodeMetaCursor(opts.cursor)
   const from = cursor ? startAfter(sorted, cursor) : 0
   const slice = sorted.slice(from, from + limit + 1)
@@ -159,7 +187,7 @@ export function pageMeta(
 /** 一页一页翻到底（测试与「确实要全量」的场景用；首屏别调）。 */
 export function allMetaPages(
   metas: readonly ArticleMeta[],
-  opts: { book?: string; limit: number },
+  opts: { book?: string; limit: number; q?: string },
 ): ArticleMeta[] {
   const out: ArticleMeta[] = []
   let cursor: string | null = null

@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   decodeCursor,
   encodeCursor,
+  likePattern,
   META_PAGE_LIMIT_DEFAULT,
   META_PAGE_LIMIT_MAX,
   parseBook,
   parseLimit,
+  parseQuery,
 } from './articlePaging.ts'
 
 describe('游标编解码', () => {
@@ -59,5 +61,29 @@ describe('parseBook', () => {
     expect(parseBook(undefined)).toBeUndefined()
     expect(parseBook('')).toBe('')
     expect(parseBook('TE-2026-09-05')).toBe('TE-2026-09-05')
+  })
+})
+
+describe('parseQuery / likePattern（标题搜索）', () => {
+  it('缺省 / 空串 / 纯空白都算不搜', () => {
+    expect(parseQuery(null)).toBe('')
+    expect(parseQuery(undefined)).toBe('')
+    expect(parseQuery('')).toBe('')
+    expect(parseQuery('   ')).toBe('')
+  })
+
+  it('去掉首尾空白，超长截断（这是标题搜索，不是正文检索）', () => {
+    expect(parseQuery('  green boom  ')).toBe('green boom')
+    expect(parseQuery('x'.repeat(500))).toHaveLength(80)
+  })
+
+  it('通配符必须转义，否则搜 100% 会把整库搜出来', () => {
+    expect(likePattern('100%')).toBe('%100\\%%')
+    expect(likePattern('a_b')).toBe('%a\\_b%')
+    expect(likePattern('c\\d')).toBe('%c\\\\d%')
+  })
+
+  it('普通词包成两侧通配', () => {
+    expect(likePattern('leaders')).toBe('%leaders%')
   })
 })

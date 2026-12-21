@@ -84,18 +84,33 @@ describe('useStudyAnswering：评分推进', () => {
     expect(review.result.current.advanceFrom).toHaveBeenCalledWith(0)
   })
 
+  it('holdMs：写库后先停在当前卡，等调用方定时推进（复习「认识」先给看释义）', () => {
+    const review = renderHook(() => useHarness({ mode: 'review' }))
+    let applied = false
+    act(() => {
+      applied = review.result.current.answer.applyGrade('good', { holdMs: 800 })
+    })
+    expect(applied).toBe(true)
+    expect(review.result.current.grading.recordGrade).toHaveBeenCalledTimes(1)
+    expect(review.result.current.advanceFrom).not.toHaveBeenCalled()
+    expect(review.result.current.index).toBe(0)
+  })
+
   it('组末拼写进行中不许评分', () => {
     const hook = renderHook(() => useHarness({ spellingRoundActive: true }))
-    act(() => hook.result.current.answer.applyGrade('good'))
+    const applied = hook.result.current.answer.applyGrade('good')
 
+    expect(applied).toBe(false)
     expect(hook.result.current.grading.recordGrade).not.toHaveBeenCalled()
   })
 })
 
 describe('useStudyAnswering：重学卡的评分门禁', () => {
-  it('重学卡评分先押后，锤炼通过后才落库并按原分推进', async () => {
+  it('重学卡评分先押后（停留时长丢掉），锤炼通过后落库并立即推进', async () => {
     const hook = renderHook(() => useHarness({ relearning: true }))
-    act(() => hook.result.current.answer.applyGrade('good'))
+    act(() => {
+      hook.result.current.answer.applyGrade('good', { holdMs: 800 })
+    })
 
     expect(hook.result.current.grading.recordGrade).not.toHaveBeenCalled()
     expect(hook.result.current.ui.pendingScore).toEqual({ grade: 'good', advance: true })

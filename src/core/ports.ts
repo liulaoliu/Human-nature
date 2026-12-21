@@ -1,7 +1,10 @@
 /** Model 层的边界。框架无关，测试时全部注入假实现。 */
 
 import type { LearningData } from './learning'
+import type { ArticleDigestPage, ArticleDigestQuery } from './articleDigest'
 import type { SavedArticle, VocabLibrary } from '../types/document'
+
+export type { ArticleDigestPage, ArticleDigestQuery } from './articleDigest'
 
 export type { SavedArticle } from '../types/document'
 
@@ -76,11 +79,14 @@ export interface BookSummary {
  * 目录分页的参数。`book` 三态：
  *   · 不传 → 所有书；· `''` → 没归到书的（「单篇」）；· 有值 → 那一本。
  * `cursor` 是上一页返回的 `nextCursor`（`null` / 不传 = 第一页）。
+ * `q` 是标题搜索词（空 / 不传 = 不搜）。**搜索也在服务端做**：
+ * 只加载了几页的时候，在客户端过滤等于「只在已加载的几十篇里搜」。
  */
 export interface ArticleMetaQuery {
   book?: string
   cursor?: string | null
   limit: number
+  q?: string
 }
 
 export interface ArticleRepoPort {
@@ -94,6 +100,15 @@ export interface ArticleRepoPort {
   listMetaPage?(query: ArticleMetaQuery): Promise<ArticleMetaPage>
   /** 书目录 + 每本文章数（`/books`）。不支持时调用方回退到 `listMeta()` 自己数。 */
   listBooks?(): Promise<BookSummary[]>
+  /**
+   * 一页**语言点投影**（只有带语言点的句子，没有整份正文）。
+   *
+   * 日志 / 打印索引 / 全库浏览 / 跨文章语言点自动补全要「扫全库」，但只读「哪句、原文、
+   * 语言点」。整份 `list()` 是 23.7MB，这份是 2.1MB。**别为了日志调 `list()`。**
+   *
+   * 不支持时调用方回退到 `list()` 自己抽。
+   */
+  listDigestPage?(query: ArticleDigestQuery): Promise<ArticleDigestPage>
   get(id: string): Promise<SavedArticle | null>
   save(article: SavedArticle): Promise<void>
   remove(id: string): Promise<void>

@@ -13,6 +13,18 @@ export function timingKey(voice: string, text: string): string {
 }
 
 /**
+ * 前端 /api/tts URL 的缓存代数（须与 `tools/tts-core.mjs` 的 `LOCAL_TTS_CACHE_VERSION` 同步）。
+ * 改离线语音模型/推理补丁后 +1，让浏览器旧 HTTP 缓存（老 URL）自然失效。
+ */
+export const TTS_AUDIO_REV = '2'
+
+/** 统一的 /api/tts URL（音频、HEAD 预热、预生成查缓存共用，避免各处参数漂移）。 */
+export function ttsAudioUrl(voice: string, text: string, opts: { check?: boolean } = {}): string {
+  const check = opts.check ? 'check=1&' : ''
+  return `/api/tts?${check}voice=${encodeURIComponent(voice)}&text=${encodeURIComponent(text)}&rev=${TTS_AUDIO_REV}`
+}
+
+/**
  * 取逐词时间戳。
  * 空数组 = 服务端这次降级到了本地引擎，按「没拿到」处理（不缓存，等 Edge 恢复）。
  */
@@ -41,9 +53,7 @@ export async function prefetchAudio(
   f: typeof fetch = fetch,
 ): Promise<boolean> {
   try {
-    await f(`/api/tts?voice=${encodeURIComponent(voice)}&text=${encodeURIComponent(text)}`, {
-      method: 'HEAD',
-    })
+    await f(ttsAudioUrl(voice, text), { method: 'HEAD' })
     return true
   } catch {
     return false

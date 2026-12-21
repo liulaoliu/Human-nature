@@ -104,9 +104,14 @@ types ← core ← adapters ← reader
 | 复读：录音属于哪一句 / 改正文后还算不算 | `src/core/repeatTake.ts` + `adapters/repeatTakeRepo.ts` | key = 文章标识 + 句 id，另带 `sentenceText` 文本戳；改一句只失效那一句 |
 | 顶栏按钮区多宽 | `src/core/toolbarWidth.ts` | 默认 `fit-content`（按钮多宽就多宽）+ 800 下限 + 视窗上限；档位 auto/窄/宽/铺满 存本机（`reader:toolbarWidth`），展示层只拿算好的 style |
 | 顶栏按钮区分几行 | `src/core/toolbarRows.ts` | 四组控件（文章 / 视图 / 动作 / 统计）→ 4 / 3 / 2 行：从尾部并（统计最矮，跟动作并）。`ReaderToolbar` 只按 plan 铺行，不改顺序；合并行插 `.tb-sep` 竖线，档位存 `reader:toolbarRows` |
+| 正文字号调节 | `src/core/fontSize.ts` | 12–32px、0.5px 步进（滑杆 / A− A+ 共用一份边界与格式化）；存 `reader:size`（px），旧四档 `sm/md/lg/xl` 兼容映射 16 / 18 / 20.5 / 23；`ReaderShell` 只注入 `--read`，不再用 `.size-*` class |
 | 文章键（「同一篇」怎么认） | `src/core/docSignature.ts` 的 `articleKey` = `标识@正文签名` | 签名只由句子文本算（djb2，句间有分隔）。**凡按文章记东西，键里都要带它**：标识可能是书名 / 空标题 / 「未命名」。滚动进度 / 速读游标与本页清单 / 听写游标 / 听力题缓存**一律用 `articleKey`**，不许各自拼 |
 | 文章阅读顺序 / 上一篇下一篇 | `src/core/articleOrder.ts` + `src/core/articleSequence.ts` | 已保存文章按「组名字母序、单篇最后、组内 createdAt 旧→新」固定排序，**不按 updatedAt 漂**；下拉与翻页共用同一条序列。最近打开另存 `src/core/recentArticles.ts` + `src/state/recentArticles.ts`，只在选择器顶部单独成组，不进目录顺序 |
-| 目录分页：游标怎么编 / 哪本是哪本 | `src/core/articleMetaPaging.ts`（客户端）+ `server/articlePaging.ts`（服务端） | 两边各写一份、**不许互相 import**，口径由 `core/articleMetaPaging.contract.test.ts` 钉死（游标串逐字节一致）。排序键 = `COALESCE(createdAt, updatedAt)` → title → id，只管「翻页稳定」，**不改阅读顺序**（那是 `articleOrder` 的事）。`book` 三态：`undefined` = 全部、`''` = 单篇、有值 = 那一本，别用 `null`/`''` 混着当「全部」 |
+| 目录分页：游标怎么编 / 哪本是哪本 | `src/core/articleMetaPaging.ts`（客户端）+ `server/articlePaging.ts`（服务端） | 两边各写一份、**不许互相 import**，口径由 `core/articleMetaPaging.contract.test.ts` 钉死（游标串逐字节一致）。排序键 = `COALESCE(createdAt, updatedAt)` → title → id，只管「翻页稳定」，**不改阅读顺序**（那是 `articleOrder` 的事）。`book` 三态：`undefined` = 全部、`''` = 单篇、有值 = 那一本，别用 `null`/`''` 混着当「全部」。**这个排序键同时被 `SCHEMA_V15` 的表达式索引 `idx_articles_catalog` 复刻了一份**（见下） |
+| 目录查询的索引 | `server/sqliteSchema.ts` 的 `SCHEMA_V15` / `SCHEMA_V16` | `articles` 是一行装整份 payload 的宽表（实测 1,033 篇 / 25MB / 6306 页），**要拿任何非索引列都会回表扫全表**（实测 92ms，见 `docs/PERF-NOTES.md §24`）。所以有 `idx_articles_catalog(COALESCE(created_at, updated_at), title, id, book, source_key, created_at, updated_at)`。**改 `META_ORDER_KEY` 必须同步改这个索引**，表达式逐字不一致 SQLite 就认不出来、退回 temp b-tree 排序；**列也必须把查询要返回的全都带上**，少一列就从 `USING COVERING INDEX` 退回 `USING INDEX`（v15 漏了 `created_at`/`updated_at`，卡在 17.7ms，v16 才补齐到 0.11ms）。`server/sqliteStore.catalogIndex.test.ts` 用**查询计划**（不是毫秒数）盯住这件事 |
+| 语言点投影的索引 | `server/sqliteSchema.ts` 的 `SCHEMA_V17` | `GET /articles/digest` 要按 `EXISTS (lang_points WHERE article_id = s.article_id AND sentence_id = s.id)` 筛句子。只按 `sentence_id` 建索引时 `EXISTS` 回来还得核对 `article_id`，是 `USING INDEX`（回表）—— 实测投影 120.6ms 里 40ms 在这一段。所以有 `idx_lang_points_article_sentence(article_id, sentence_id, ordinal, id, source, structure, grammar, at)`：**`article_id` 必须在首列**，末尾那几个列是给紧接的语言点查询免回表用的。`server/sqliteStore.digestIndex.test.ts` 同样只盯查询计划。词条那一段（14,407 行 / 46ms）**刻意没优化**，理由记在 `docs/STORAGE.md` 与 `TODO.md` |
+| 目录标题搜索 | 服务端 `server/articlePaging.ts` 的 `parseQuery` / `likePattern` + SQL `title LIKE ? ESCAPE '\'`；客户端 `core/articleMetaPaging.ts` 的 `normalizeQuery` / `filterMetaByQuery` 只做离线兜底 | **搜索必须在服务端做**：目录分页后客户端只有当前几页，本地过滤会把「明明存在的标题」判成搜不到，而且不报错。`%` `_` `\` 必须转义成字面量，否则搜 `100%` 命中整库。分页游标要按「范围 + 搜索词」分开存（`useArticleBootstrap` 的 `catalogKey`），否则在搜索结果上点「加载更多」会拿搜索的游标去翻全量 |
+| 目录 state 的局部更新（存/删/改名/导入后） | `src/core/savedList.ts` 的 `applySavedPatch` / `orderSavedArticles` | **写入一篇就只并那一篇**，不许再 `repo.list()` 回读整库（1,033 篇时保存一次要等全量）。`orderSavedArticles` 必须与 `repo.list()` 同序（`updatedAt` 倒序 → title → id），**不是** `articleOrder` 的目录顺序。`setSaved` 因此接受 updater：各 hook 的参数类型写 `SavedListUpdate`。整库级操作（备份导入）仍走全量刷新 |
 | 阅读页滚动到哪 | `src/core/scrollProgress.ts`（比例口径、脏值兜底）+ `src/state/scrollPrefs.ts`（`articleKey` 存，内存优先） | 存比例不存像素：换字号/衬线/译文后还能回到同一段；`ReaderShell` 只拿 hook，不碰 localStorage（R3） |
 | 精读面板滚动到哪 | `src/reader/hooks/usePanelScrollMemory.ts` | 去考试 / 速读再回来还停在原位；只存内存、按 `articleKey` 分开，卸载保存 / 挂载恢复，不挂 scroll 监听、不写 localStorage；最多记 20 篇（淘汰最久没用） |
 | 速读「读到第几句」 | `src/core/speedRead.ts` 的 `speedCursorKey(articleKey)` | 只按标识存会串篇（空标题 / 同名 / 「未命名」共用一个标识）；读完最后一句退出即清零 |
@@ -129,6 +134,7 @@ types ← core ← adapters ← reader
 | 有状态的交互流程 | `src/reader/hooks/use*.ts` | 一个 hook 一件事；**同一份状态只允许一个写入方**；新 hook 目标 ≤ 200 行、300 行提醒、硬线 500 行（`check_hook_size`） |
 | URL ↔ 文章导航 | `src/reader/hooks/useReaderRouting.ts`（`useReaderArticleIdentity` / `useReaderPanelRouting`）+ `useReaderArticleNavigation.ts`（路由 / workspace） | ReaderApp 不自己拼 `b:` / `s:` 前缀，也不自己实现「返回就关文章」 |
 | 阅读页语音栈 | `src/reader/hooks/useReaderSpeech.ts` | 引擎探测 / 音色 / 朗读 / 整篇预生成一起收口，组合根只拿结果 |
+| 离线 TTS 引擎（Kokoro / Piper） | `tools/tts-local.mjs`（模型/推理）+ `tools/kokoro-dml.mjs`（DirectML 图改写）+ `tools/tts-core.mjs`（音色白名单/降级/缓存） | Kokoro 走 ONNX Runtime（`kokoro-js`，int8 模型 92MB 放 `<repo>/.kokoro/model`，gitignore），Piper 保留；降级链 **Edge → Kokoro → Piper → 浏览器**。Windows 默认尝试 DirectML（官方图里 group=512/1090 的 ConvTranspose 不兼容，改写为等价基础算子；另给 STFT 相位支路做稳定补丁——近零虚部的象限判断加微偏置、近静音频点相位归零，避免 DML 浮点微差触发 ±π 跳变出金属声；改写结果缓存到 `.kokoro/dml-model`，失败/无 GPU 自动回退 CPU；`KOKORO_DEVICE=cpu` 强制 CPU；Kokoro 服务端缓存 key 带 `LOCAL_TTS_CACHE_VERSION`、前端音频 URL 带 `rev`，补丁/模型升级后旧缓存自动失效），服务启动后由 `appServer.ts` 后台 `warmKokoro()` 预热模型与内核。模型/推理只在服务端脚本、别打进前端；`local:kokoro-*` / `local:piper-*` 白名单在 `tts-local.mjs` 常量里，`tts-core.mjs` 的 `LOCAL_VOICE_MAP` 跟着生成；失败按引擎分别冷却 60s，`/api/tts/engines` 的 `local.reason` 汇总两引擎状态 |
 | 阅读页全局键盘 | `src/reader/hooks/useReaderHotkeys.ts` + `useHotkeys.ts` | W / 1 / A / D / R 的启用条件只在这里；R 读选中句（再按停止、再按从头读，复用工具栏「读本句」的 speak）；禁止再直接 `window.addEventListener('keydown')` |
 | 正文 / 工具栏可见性 | `src/core/readerView.ts` 的 `readerViewFlags()` | 考试、金句、速读、背词、浏览……统一算 `examActive / readingView`，视图不自己拼布尔 |
 | 面板 / 列表 / 对话框 | `src/reader/panels/*.tsx` | 不准塞领域判断；判断回 core |
@@ -139,7 +145,7 @@ types ← core ← adapters ← reader
 | 拼写判错 → 判为「不认识」 | `src/core/vocab/spelling.ts`（`spellingMatches` / `markSpellingMiss`） | 一次判定：SRS again + `relearn + 1` + 「不认识」标签；会话负责重排与锁导航，视图不算规则 |
 | 背单词「学习新词」这一步怎么判 | `src/core/vocab/learnStep.ts` | 看答案 / 选错 = 不认识（again），首次选对 = 模糊（hard，防蒙对），第二次起 = 认识（good）；词库不足 4 个释义时 `fallback` 退回普通卡。停留时长 `LEARN_REVEAL_HOLD_MS`（可打断）。选对次数记在 `ReviewState.meaningPasses`（跨轮持久，判不认识归零） |
 | 背单词「选中文释义」的四个选项 | `src/core/vocab/meaningOptions.ts` | 正确 + 3 干扰项，卡 id 做种子的稳定哈希定序；`correctOptionIndex` 供「揭示答案时给正确项上浅绿」用。视图与会话共用这一份，不许各算一套 |
-| 背单词「复习单词」三键 | `src/core/vocab/reviewStep.ts` | 看见单词就能判，不用先翻面：认识 → 直接写 good 并换下一张；模糊 → **先不落库**、摊卡等「下一词」（hard）/「记错了」（again）；忘记 → 立刻 again 并停卡。模糊先不写库是为了「一次决定一次落库」——先 hard 再 again 会在统计里算两次、还把刚加的 repetitions 又清零 |
+| 背单词「复习单词」三键 | `src/core/vocab/reviewStep.ts` | 看见单词就能判，不用先翻面：认识 → 立刻写 good、摊卡显示释义并停留 `REVIEW_GOOD_HOLD_MS`（默认 800ms，可按空格提前），到点自动换下一张；模糊 → **先不落库**、摊卡等「下一词」（hard）/「记错了」（again）；忘记 → 立刻 again 并停卡。模糊先不写库是为了「一次决定一次落库」——先 hard 再 again 会在统计里算两次、还把刚加的 repetitions 又清零 |
 | 背单词的键盘映射 | `src/reader/hooks/useStudyHotkeys.ts` | 面板上每个按钮都标了对应键：空格/回车 = 主操作（看答案 → 继续 → 下一词；复习模式 = 看一眼释义）、H = 看答案、1/2/3 = 认识/模糊/忘记了、U = 不认识、M = 记错了、R = 朗读、Q/E = 上一个/下一个、Esc = 结束。「看答案」用 H 而非 A：释义题的 A/D 是左右切换选项 |
 | 背单词「组末拼写测试」（学习模式） | `src/reader/hooks/useStudySpellingRound.ts` + `src/core/vocab/review.ts` 的 `groupEndOf` | 学了多少拼多少（本组全部，不封顶）。`groupEndOf(index, total, size)` 按队列位置切组，size≤0 或 ≥total = 整轮一组；每组大小存 `reader:studyGroupSize`（0 = 跟随范围）。拼错判「不认识」并落库，显示英文原文要求照着重打（输入为空才显示原文），重打不改判定；全拼完主 hook 才把 index 推到组末。正面拼错的卡面状态机在 `hooks/useStudySpellGate.ts`——拆出去的 hook 只管界面状态，落库仍只有主 hook 一个写入方 |
 | 序列进度（第几个 / 共几个 / 还剩几个） | `src/core/vocab/progress.ts` 的 `roundProgress` | 组末拼写与「重学 / 重练」队列共用：position 从 1 起、越界夹到总数、remaining 不含当前词。视图只套结果，不各自 `Math.min` / `Math.max` |
@@ -785,6 +791,61 @@ D 老师的音频是按句子文本现生成的，`sentence` 天然就是块，�
 新增文件：`core/repeatCycle.ts`、`core/repeatTake.ts`、`adapters/repeatTakeRepo.ts`、
 `reader/hooks/useRepeatSession.ts`、`useRepeatRecorder.ts`、`useRepeatTakes.ts`、
 `reader/panels/SpeedRepeatPanel.tsx`、`reader/repeatKeys.ts`。
+
+## 三·十二、读写都要「只碰需要的那一块」（2026-12 分页那轮的教训）
+
+这一节是 2026-12 那三轮债（`docs/HANDOFF.md` #5–#8）换来的**设计期规矩**。
+共同病因只有一句：**数据长大了，但读取形状没跟着变**。而且它**不报错**——
+功能全对、测试全绿，只是越用越慢，等有人忍不了才发现，那时改动面已经横跨前后端。
+
+实际踩到的四次，形状一模一样：
+
+| 症状 | 病因 | 现在怎么防 |
+|---|---|---|
+| 首屏拉 24.9MB 明文 / 4.15MB gzip | 启动把整库正文当「目录」用 | 目录元数据化（`/articles/meta`）+ 正文按需单篇 `get` |
+| 目录 40KB gzip 还嫌大、上千篇卡渲染 | 全量一次灌 | 按书 + 游标分页（`/articles/meta?book=&cursor=&limit=`）+ `/books` |
+| 搜索「明明存在的标题」搜不到 | 分页后只剩当前 100 条，却还在客户端过滤 | 搜索挪服务端 `?q=`（客户端过滤等于静默截断） |
+| 打开日志 / 打印 / 浏览就拉 23.7MB | 它们要「扫全库」，就顺手要了整份 payload | 加瘦身投影（`/articles/digest` 2.1MB、`/books` 222KB） |
+
+对应第 4 条的写半边也有一份：保存 / 改名 / 删除 / 导入后 `repo.list()` 回读整库，
+被 `core/savedList.ts` 的 `applySavedPatch` 换掉了（只有整库级的备份导入仍然全量）。
+
+### 规矩（写新功能前逐条问，别等性能问题出现）
+
+1. **先分开「目录」和「内容」**。列表 / 选择器 / 计数 / 排序只该要目录字段
+   （`id` / `title` / `book` / `createdAt` / `count`）；正文、段落、句子、语言点各自按需取。
+   一个接口既返回目录又返回正文时，问一句：**调用方真的每一条都要正文吗？**
+2. **要「扫全库」但只读几个字段 → 加投影，不要拿整份数据**。
+   判据很硬：把需要的列拼起来多大？和 `payload` 总量差一个数量级就说明该做投影。
+   （日志只需要有语言点的那 3,122 句正文 + 3,293 条语言点 = **2.09MB**，而不是 23.7MB。）
+   **这个数必须真的量过**：我们第一版估成 0.44MB（只算了「有 `at` 的那部分文本」），
+   实测 2.09MB —— 差了 4.7 倍，因为漏算了整句 text、全部词条和 JSON 结构开销。
+   投影要**在服务端用 SQL 直接在派生表上算**，别「先全量再客户端 filter」。
+3. **搜索 / 过滤 / 排序必须跟着数据走**。数据在服务端分页，这些就必须在服务端做。
+   留在客户端 = 只在已加载的那一页里搜，**结果缺失还不报错**，这是最坏的一种 bug。
+   顺带三件易漏的事：`%` `_` `\` 要转义成字面量；游标要按「范围 + 搜索词」分别存；
+   输入去抖但清空要立即生效。
+4. **写操作只更新受影响的那几条**，别回读整库。增量更新的排序口径必须
+   **和 `repo.list()` 完全一致**（不是和 UI 的目录顺序一致），否则列表会莫名跳位。
+   建立时间这类「服务端也会沿用的字段」要在 `save()` **之前**定下来，别写完再读回来确认。
+5. **`null` 与空数组是两件事**：`null` = 还没拉到 / 拉不了（调用方回退），
+   空数组 = 真的没有。混用会让「全库确实没有」被当成「没加载」而回退成全量。
+6. **全量的入口要少而显眼**。现在只剩 `ensureSavedFull()`（导出备份 / 文章包），
+   由 `hooks/useArticleProjection.ts` 按 `fullEnabled` 单独触发。
+   **架构门禁 R10** 会拦：`src/reader/` 下出现 `ensureSavedFull(` 或 `.list()` 就失败
+   （白名单只有 `useArticleBootstrap` / `exportFiles` / `backupIO`）。
+
+### 落地时按这个顺序做（顺序错了会返工）
+
+1. **服务端**：派生表够不够？先写 `server/xxxPaging.ts` 这类纯函数（游标 / 参数解析）并测；
+2. **契约测试**钉死两端同口径（`*.contract.test.ts`：常量同值、游标串互解、参数归一相同）——
+   `server/` 不许 import `src/`，所以**两边的断言都放在 `src/` 那侧**；
+3. **adapter** 加可选方法 + 离线兜底（同一套游标，在 `core/` 里用纯函数实现）：
+   `listDigestPage?` / `listMetaPage?` / `listBooks?` 都是可选的，**老实现自动回退**；
+4. **视图层**只改「数据从哪来」，一口气把 `ensureSavedFull()` 的调用点删掉，
+   别留「先这样、以后再改」——留着就再也不会改；
+5. 补测试时特别注意两类容易写错的断言：**已缓存的不再请求**（不是「又请求了一次不带参数」）、
+   **ref 要稳定**（见 §三·九 的 hook 测试坑）。
 
 ## 四、有意为之的例外（别当违规修）
 

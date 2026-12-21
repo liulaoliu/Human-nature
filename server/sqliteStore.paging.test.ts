@@ -71,7 +71,7 @@ function seed(store: Store): void {
 }
 
 /** 一页一页翻到底，返回所有 id（顺带验证游标能一直用下去）。 */
-function drain(store: Store, opts: { book?: string; limit: number }): string[] {
+function drain(store: Store, opts: { book?: string; limit: number; q?: string }): string[] {
   const ids: string[] = []
   let cursor: MetaCursor | null = null
   for (let guard = 0; guard < 50; guard++) {
@@ -169,6 +169,40 @@ describe('listArticleMetaPage：按书 + 游标分页', () => {
     expect(keys.every((k) => ['book', 'createdAt', 'id', 'sourceKey', 'title', 'updatedAt'].includes(k))).toBe(true)
     expect(keys).not.toContain('payload')
     expect(keys).not.toContain('text')
+  })
+})
+
+describe('listArticleMetaPage：标题搜索（q）', () => {
+  it('只按标题过滤，能跟书过滤叠加', () => {
+    const store = tempStore()
+    store.saveArticle(article('a', { book: 'Book A', createdAt: '2026-09-01T00:00:00.000Z', title: 'The green boom' }))
+    store.saveArticle(article('b', { book: 'Book A', createdAt: '2026-09-02T00:00:00.000Z', title: 'Interest rates' }))
+    store.saveArticle(article('c', { book: 'Book B', createdAt: '2026-09-03T00:00:00.000Z', title: 'Green energy' }))
+
+    expect(store.listArticleMetaPage({ limit: 10, q: 'green' }).articles.map((a) => a.id)).toEqual(['a', 'c'])
+    expect(store.listArticleMetaPage({ book: 'Book A', limit: 10, q: 'green' }).articles.map((a) => a.id)).toEqual([
+      'a',
+    ])
+    expect(store.listArticleMetaPage({ limit: 10, q: 'nothing' })).toMatchObject({ articles: [], hasMore: false })
+  })
+
+  it('搜索结果照样能按游标翻页，不漏不重', () => {
+    const store = tempStore()
+    for (let i = 1; i <= 5; i++) {
+      store.saveArticle(
+        article(`t${i}`, { createdAt: `2026-09-0${i}T00:00:00.000Z`, title: `Tech ${i}` }),
+      )
+    }
+    store.saveArticle(article('other', { createdAt: '2026-09-09T00:00:00.000Z', title: 'Sport' }))
+    expect(drain(store, { book: undefined, limit: 2, q: 'Tech' })).toEqual(['t1', 't2', 't3', 't4', 't5'])
+  })
+
+  it('通配符按字面匹配：搜 100% 不会把整库搜出来', () => {
+    const store = tempStore()
+    store.saveArticle(article('p', { createdAt: '2026-09-01T00:00:00.000Z', title: 'Growth 100% up' }))
+    store.saveArticle(article('q', { createdAt: '2026-09-02T00:00:00.000Z', title: 'Nothing here' }))
+
+    expect(store.listArticleMetaPage({ limit: 10, q: '100%' }).articles.map((a) => a.id)).toEqual(['p'])
   })
 })
 

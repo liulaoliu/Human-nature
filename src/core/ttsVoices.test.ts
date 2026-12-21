@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { TTS_ACCENTS, buildTtsAccents, engineVoiceAccent, isOfflineTtsVoice } from './ttsVoices'
 
 describe('isOfflineTtsVoice', () => {
-  it('识别 SAPI / Piper，不误伤 Edge', () => {
+  it('识别 SAPI / Kokoro / Piper，不误伤 Edge', () => {
     expect(isOfflineTtsVoice('sapi:Microsoft Zira Desktop')).toBe(true)
+    expect(isOfflineTtsVoice('local:kokoro-us-heart')).toBe(true)
     expect(isOfflineTtsVoice('local:piper-us-lessac')).toBe(true)
     expect(isOfflineTtsVoice('en-US-AriaNeural')).toBe(false)
     expect(isOfflineTtsVoice('')).toBe(false)
@@ -41,14 +42,20 @@ describe('engineVoiceAccent', () => {
     expect(engineVoiceAccent('x', null)).toBeNull()
   })
 
-  it('本地音色保留名字并标注语言', () => {
+  it('本地音色保留名字并标注语言（Kokoro 同走 local: 前缀）', () => {
     const accent = engineVoiceAccent('本地', {
       available: true,
       voices: [
+        { id: 'local:kokoro-us-heart', name: 'Kokoro 美音 Heart', gender: 'Female', lang: 'en-US' },
         { id: 'local:piper-us-lessac', name: 'Piper 美音 Lessac', gender: 'Female', lang: 'en-US' },
       ],
     })
     expect(accent?.voices[0]).toEqual({
+      id: 'local:kokoro-us-heart',
+      name: 'Kokoro 美音 Heart（en-US）',
+      gender: '女',
+    })
+    expect(accent?.voices[1]).toEqual({
       id: 'local:piper-us-lessac',
       name: 'Piper 美音 Lessac（en-US）',
       gender: '女',

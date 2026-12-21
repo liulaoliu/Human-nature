@@ -277,6 +277,23 @@
    ② append-only 表必须有唯一约束，否则 `OR IGNORE` 不起作用；
    ③ 整库级的活（`quick_check` / `VACUUM` / 每日备份）**不许在请求路径同步跑**（node:sqlite 是同步 API），
    一律走 `server/sqliteMaintenance.ts` 的 worker；首个请求只做必须同步的 schema 迁移。
+43. **「写完回读整库」是看不见的性能坑**（2026-12-04）。保存 / 删除 / 改名 / 导入之后都写
+   `setSaved((await repo.list()) ?? [])`，1,033 篇时每存一次就把整库过一遍，界面像卡住。
+   规矩：单篇写路径一律 `setSaved((prev) => applySavedPatch(prev, { upsert: [a] }))`（`src/core/savedList.ts`），
+   只有**整库级**操作（备份覆盖/合并导入）才允许全量刷新。另外改这块有两个容易写错的口径：
+   ① `orderSavedArticles` 必须与 `repo.list()` 同序（`updatedAt` 倒序 → title → id），
+   **不是** `articleOrder` 的「组名字母序、单篇最后、组内 createdAt 旧→新」（那是阅读顺序）；
+   ② 新文章的 `createdAt` 要在 `save()` **之前**定，老数据缺它就留空让仓储沿用库里的 `created_at`，
+   别拿 `new Date()` 盖掉建立时间。改动后至少跑 `useReaderDoc.test.tsx` / `useArticleImport.test.tsx` /
+   `exportApi.test.ts` / `savedList.test.ts`，其中前两个各有一条断言「`repo.list` 没被调用」。
+44. **目录分页之后，标题搜索不能留在客户端做**（2026-12-04）。`ArticlePicker` 原来是在本地
+   `saved` 数组上 `filter(title.includes(q))`。分页一上，`saved` 只有当前书的第一页（100 条），
+   本地过滤等于「只在已加载的几十篇里搜」—— 标题明明在库里，用户却搜不到，而且**不报错**。
+   规矩：搜索词发给服务端（`?q=`），SQL 里 `title LIKE ? ESCAPE '\'`，通配符 `%` `_` `\` 必须先转义
+   （`server/articlePaging.ts` 的 `likePattern`），否则搜 `100%` 会命中整库。
+   两个容易漏的点：① 游标要按「范围 + 搜索词」分开存（`catalogKey`），否则在搜索结果上点
+   「加载更多」会拿搜索的游标去翻全量；② 搜索词要**去抖**（250ms），清空要**立即生效**。
+   改动后跑 `useArticleBootstrap.test.tsx` / `ArticlePicker.test.tsx` / `server/sqliteStore.paging.test.ts`。
 
 ## 四、人工用例（自动化覆盖不到的，登记在此）
 
@@ -288,9 +305,10 @@
 | 速读悬浮释义 | 速读里悬浮已收录的词 | 显示释义；未开「选词模式」时点词有提示（不是静默） |
 | 语言点自动收藏 | 跑一次「语言点」AI 任务并粘回 → 刷新 | 侧栏「语言点」页签出现词组/习语/用法；删掉一条后刷新**不会**自己回来 |
 | IndexedDB 持久化 | 加几个生词 → 刷新 → 换文章再回来 | 词库在；来源文章/句子正确 |
-| 离线 TTS（Piper） | Linux：跑 `./tools/install-piper.sh`；Windows：`piper.exe` 放 `%LOCALAPPDATA%\piper\`、模型放 `%LOCALAPPDATA%\piper\voices\`（或 `PIPER_BIN` / `PIPER_VOICES_DIR` 指定）→ 重启服务 → 刷新 → 音色选「离线 · 本地语音」里的 Piper → 读本句。装完先看 `GET /api/tts/engines` 的 `local.reason` 是不是 `ok` | 有声、不联网、明显比系统机器人音自然；无逐词高亮可接受（点词会退化为「截取该词到句尾」播放，不整句重来）；切回 Edge 后恢复 |
-| Piper 失败 → 浏览器语音 | 临时把模型目录改空（`PIPER_VOICES_DIR=/tmp/empty` 重启）→ 手动选 Piper 音色 → 读本句 | 退回浏览器语音，不报 502 |
-| TTS 自动兜底 | 让 Edge 不可用（断网 / 代理坏）→ 读本句 | 仍出声（先 Piper，再浏览器语音）；约 20 秒后自动回头重试 Edge |
+| 离线 TTS（Kokoro） | `npm install` 后跑 `./tools/install-kokoro.sh`；Windows 跑 `powershell -ExecutionPolicy Bypass -File tools\install-kokoro.ps1`（HF 直连失败加 `-Proxy http://127.0.0.1:7897` 走 Clash Verge），模型默认落到 `<repo>/.kokoro/model`（也可用 `KOKORO_MODEL_DIR` 指定；`voices/*.bin` 随 `kokoro-js` 包）→ 重启服务 → 刷新 → 音色选「离线 · 本地语音」里的 Kokoro → 读本句。装完先看 `GET /api/tts/engines` 的 `local.reason` 是否 `ok`，以及 `voices` 里有没有 `local:kokoro-*`；Windows 有 GPU 时看服务启动日志出现 `[tts] Kokoro 使用 DirectML 加速`，首次读本句应接近 Piper（本机 5 秒句子约 1.8 秒，短句约 0.8 秒；无 GPU/驱动不支持会自动回退 CPU，可用 `KOKORO_DEVICE=cpu` 强制对比；改过 `.kokoro/dml-model` 补丁版本后首次会重建缓存） | 有声、不联网、比 Piper 自然；DML 与 CPU 听感一致、无高频金属声；无逐词高亮可接受（点词退化为「截取该词到句尾」播放，不整句重来）；切回 Edge 后恢复 |
+| 离线 TTS（Piper，旧引擎） | Linux：跑 `./tools/install-piper.sh`；Windows：`piper.exe` 放 `%LOCALAPPDATA%\piper\`、模型放 `%LOCALAPPDATA%\piper\voices\`（或 `PIPER_BIN` / `PIPER_VOICES_DIR` 指定）→ 重启服务 → 刷新 → 音色选「离线 · 本地语音」里的 Piper → 读本句。装完先看 `GET /api/tts/engines` 的 `local.reason` 是不是 `ok` | 有声、不联网、明显比系统机器人音自然；无逐词高亮可接受；切回 Edge 后恢复 |
+| 本地引擎失败 → 浏览器语音 | 临时改空模型目录（Kokoro：`KOKORO_MODEL_DIR=/tmp/empty`；Piper：`PIPER_VOICES_DIR=/tmp/empty`，另一引擎也临时不可用）重启 → 刷新 → 手动选对应离线音色 → 读本句 | 退回浏览器语音，不报 502；控制台提示本地离线语音失败 |
+| TTS 自动兜底 | 让 Edge 不可用（断网 / 代理坏）→ 读本句 | 仍出声（依次尝试 Kokoro → Piper → 浏览器语音）；约 20 秒后自动回头重试 Edge（本地引擎失败各自冷却 60 秒） |
 | Chromium 浏览器语音兜底 | 装 `speech-dispatcher` 后重启 Chromium → 停服务 → 读本句 | 浏览器语音有声；控制台无 `speechSynthesis` 报错 |
 | SQLite 主存 / 迁移 | 先在有旧 IndexedDB 数据的浏览器打开新版 → 刷新 → 查 `data/xueba.db` | 词库/文章迁到 SQLite；刷新后仍是同一份；停服务后页面仍能读 IndexedDB 兜底 |
 | SQLite 导出 | 浏览器打开 `http://localhost:5173/api/store/db` 或 `/api/store/export?download=1` | 下载 `.db` / JSON；`sqlite3 data/xueba.db '.tables'` 能看到 `vocab`、`articles`、`words`、`article_sentences`、`lang_points` |
@@ -340,6 +358,7 @@
 | D老师小课堂 · 全库金句本 | 课程页「全库金句本」→ 搜索 / 切待掌握 / 已掌握 / 待回顾 → 导出 Markdown / Anki / 打印金句本 | 只出现有 golden 的文章；筛选与搜索即时生效；导出文件能打开，Anki CSV 三列，A4 两栏不缺句 |
 | **背单词 · 两列布局 / 编辑表单**（2026-10-30 新增） | 进背单词 → 看工具条在左栏、卡片 + 「下一词」同屏 → 点「✎ 编辑」→ 768px 与 900px 高各看一次 | 两种高度下按钮都不被顶出屏幕、右栏不用滚就能到「下一词」；编辑时卡片让高、右栏可滚，「保存 / 取消」常驻右栏底部（sticky），不用 Tab 摸黑找 |
 | **背单词 · 判完停卡三屏**（2026-10-30 新增） | ① 学习模式选错释义 → 点「继续」；② 复习模式按「忘记了」；③ 判完等「下一词」时按 R（释义题 / 看答案高亮页 / 停卡页各按一次） | ①② 都先露出单词卡，不被锤炼当场接管（判完的卡不再过门禁）；③ 三个屏按 R 都出声；拼写未判卷、光标在输入框时不抢 R |
+| **背单词 · 认识先看释义再跳词**（2026-12-17 新增） | 复习模式按 `1`（认识）→ 看释义是否出现、约 0.8s 后是否自动换下一词；再按一次 `1`，停留中按空格；最后拿一张重学卡按 `1` | 释义清晰出现且到点自动推进；空格可提前进下一张且不会连跳两张；重学卡按 `1` 仍先弹锤炼补考，不被停留卡住、不跳过补考落库 |
 | **背单词 · 组末拼写**（2026-10-30 新增） | 学完一组（默认 20 词，`reader:studyGroupSize` 可调）→ 进组末拼写 → 故意拼错一个 → 按空格确认 → 照原文重打 | 拼错显示英文原文；输入非空即隐藏原文；重打不改判定（仍算错、进重学）；拼完自动回到队列的下一组，不重复拼同一组 |
 | **背单词 · 重学重练进度**（2026-12-01 新增） | 复习时把两个词点「忘记了」→ 结算页点「重练忘记的 N 个」→ 看卡片上方 → 重练里再点「忘记了」；再从考试拼错点「从头重学」看一次 | 卡片上方出现「♻️ 重学重练 · 第 X / Y 个 · 还剩 N 个」和进度条；加练卡追加后总数跟着涨（不出现「还剩 0」但下面还有卡）；普通新学 / 复习轮不出现这条（左栏 x/y 照旧）；考试「从头重学」单词显示 1 / 1「最后一个」 |
 | **背单词 · 普通复习轮的重学提示**（2026-12-01 新增） | 让一个词进重学（拼错 / 答「忘记了」）→ 回「复习」开一轮普通队列（不是「重练忘记的」）→ 看卡片上方；再把这个重学词连答两次「认识」 | 出现一句「♻️ 本轮有 N 个词在重学 · 还剩 M 个 · 答对两次才退出重学」；**没有进度条**；数字是**实时**的——连答两次认识退出重学后，N 和 M 跟着变小（不是冻结值）；整轮点「重练忘记的」进入 `retrying` 队列时，这句让位给带「还剩」的进度条，两者不同时出现 |
@@ -832,6 +851,7 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     重学补考 / 组末拼写的 `autoFocus` 输入框；旧实现只调 `actions.grade()` 不拦默认动作，
     浏览器随后的 keypress 会落在新输入框里，用户看到「按 1 认识了，输入框里多出个 1」。
     全局快捷键里凡是**会切换屏幕**的评分键都要先 `e.preventDefault()`；输入框内明确允许输入的键例外。
+    （2026-12-17 起「认识」改为先停留约 0.8s 再推进，但「模糊 → 下一词」等仍会立刻换屏，规则不变。）
 
 72. **文章目录不要按更新时间倒序**（2026-11-19）。已保存列表原来按 `updatedAt` 排，
     读一篇 / 改一个词就把它顶到最前：目录位置漂移，上一篇 / 下一篇也会跟着换对象。
@@ -912,3 +932,114 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     任务明确写段落 / 短文 / 邮件，或文本至少两句且够长；单句仿写不硬套。
     改这块时至少跑 `src/core/writingRubric.test.ts`、`src/core/writing.test.ts` 和
     `WritingPanel.test.tsx`。
+
+82. **性能债不会自己报错 —— 只有量才拦得住**（2026-12-04）。分页那轮（`docs/HANDOFF.md` #5–#8）
+    连着踩了四次同一个形状：数据长大了、读取形状没变。最隐蔽的一次是目录分页之后
+    **标题搜索还留在客户端**：`saved` 只剩当前书第一页，本地 `filter(title.includes(q))`
+    等于「只在当前 100 条里搜」，**明明存在的文章被判成没搜到，且不报任何错**。
+    所以规矩落在三处，别只写文档：
+    - `docs/ARCHITECTURE.md` §三·十二 的设计期六条（目录/内容分开、投影、搜索跟着数据走、
+      写只碰动过的那几条、`null` ≠ 空数组、全量入口唯一）；
+    - **架构门禁 R10**：`src/reader/` 下出现 `ensureSavedFull(` 或 `.list()` 直接失败
+      （白名单 `useArticleBootstrap` / `exportFiles` / `backupIO`）；
+    - `AGENTS.md` 的「读写只碰需要的那一块」一节（开工前四问）。
+    实施顺序也在 §三·十二：服务端纯函数 + 测试 → 契约测试钉两端口径 →
+    adapter 可选方法 + 离线兜底 → 视图层一次删净旧调用点。顺序错了会返工。
+    改这块时至少跑 `src/core/articleMetaPaging.test.ts`（含 `.contract`）、
+    `src/core/articleDigest.test.ts`（含 `.contract`）、`server/sqliteStore.paging.test.ts`、
+    `server/sqliteStore.digest.test.ts`、`src/core/savedList.test.ts`、
+    `src/reader/hooks/useArticleBootstrap.test.tsx`、`useArticleProjection.test.tsx`
+    和 `useReaderViewData.test.tsx`。
+
+83. **hook 测试里 `renderHook` 回调内新建 ref = 永远拉不到数据**（2026-12-04）。
+    `useArticleDigest` / `useArticleCatalog` / `useArticleProjection` 的 `articles` 参数在
+    effect 依赖里；若写成 `renderHook(() => hook({ articles: { current: repo } }))`，
+    每次 render 都是**新对象** → effect 无限 cleanup → `alive` 立刻被置 false →
+    异步结果永远写不回 state。失败长相很误导：
+    `expected undefined to deeply equal ['a','b']` / `expected null to deeply equal []` /
+    `expected true to be false`（看着像 hook 逻辑错，实际是测试夹具错）。
+    规矩：`const articles = refOf(repo)` 写在 `renderHook` **外面**，回调里只用这个稳定引用。
+    同类坑：断言「已缓存不再请求」时**不要**写「最后一次调用是不带参数的那个」——
+    不会发生第二次请求，应断言调用次数不变。
+
+84. **性能「慢」先量再猜，别凭直觉归因**（2026-12-04）。目录翻页 / 标题搜索 90ms，
+    我先写进交接文档的判断是「`title` 没索引、要上 FTS5」——**错了**。真实病因是
+    `articles` 是宽表（1,033 篇 / 25MB / 6306 页），查询要的 `title` 等列不在索引里，
+    SQLite 只能 `SCAN articles`，与 `LIKE` / `ORDER BY` 都无关。
+    定位手法：**固定数据，只改 `SELECT` 的列**，看耗时跳变点（`SELECT id` 0.45ms vs
+    `SELECT title` 92ms），再 `EXPLAIN QUERY PLAN` 确认是不是回表。
+    规矩：
+    - 加索引前**必须**先 `EXPLAIN QUERY PLAN`，看到 `SCAN xxx` + `USE TEMP B-TREE FOR ORDER BY`
+      才说明索引没命中；
+    - 表达式索引（如 `COALESCE(created_at, updated_at)`）**必须逐字复刻** ORDER BY 的写法，
+      差一个空格都认不出；**改排序键 = 必须同步改索引**；
+    - **性能断言盯查询计划，不盯毫秒**：毫秒随机器/页缓存抖动，计划稳（见
+      `server/sqliteStore.catalogIndex.test.ts` —— 断言出现 `USING COVERING INDEX xxx` 且没有 `TEMP B-TREE`）。
+
+85. **「已有索引还慢」= 索引没覆盖，或谓词列顺序反了**（2026-12-04，同一轮连撞两次）。
+    v15 给目录建了索引，翻页仍要 17.7ms；v17 之前日志打开 120ms 里 40ms 卡在句子查询。
+    两次都不是「缺索引」，而是**索引在、但查询没法只在索引里完成**：
+
+    - **漏返回列**：v15 的 `idx_articles_catalog` 带了 `book` / `source_key`，却漏了目录行
+      **要返回的** `created_at` / `updated_at` → 每行回表取 → 计划是 `USING INDEX` 不是
+      `USING COVERING INDEX`。补齐后 17.7ms → **0.11ms**（160 倍）。
+    - **谓词列顺序反了**：`EXISTS (SELECT 1 FROM lang_points lp WHERE lp.article_id = s.article_id
+      AND lp.sentence_id = s.id)` 只有两个**单列**索引时，SQLite 只能挑一个用，回来还得核对另一列。
+      复合索引必须把外层过滤条件那列（`article_id`）放首列，`(sentence_id, article_id)` 等于没建。
+
+    规矩：
+    - 看到「慢」，先 `EXPLAIN QUERY PLAN`；**看有没有 `COVERING` 这个词**，不要只看到索引名就收工；
+    - 建复合索引时，列顺序 =
+      **① 等值过滤的列（外层 `IN` / `=` 用的）→ ② `EXISTS`/`JOIN` 的关联列 → ③ 排序/范围列 →
+      ④ `SELECT` 里还要返回的列**（④ 是给覆盖用的，别嫌长得丑）；
+    - **断言里必须写 `COVERING`**：只断言 `USING INDEX idx_name` 会把回表状态也放过 ——
+      v15 就是这么混过去的；
+    - 同名索引改列**必须 `DROP` 再 `CREATE`**：`CREATE INDEX` 遇到同名会静默跳过，不会改列，
+      所以老库永远拿不到新列，只能新开一个版本（v16）。
+
+86. **复习「认识」的停留计时不能盖掉重学评分门禁**（2026-12-17）。认识现在要摊卡显示释义
+    并停留 `REVIEW_GOOD_HOLD_MS`（800ms），但重学卡按 1 仍必须先过锤炼补考：`applyGrade`
+    押后时返回 `false`，reviewStep 不能启动停留计时，也不能把 `graded` 置真——否则
+    `drillReason` 的 `parked` 分支会把锤炼顶掉，卡停一下直接跳过补考推进。
+    规矩：只有已落库（`judge` 返回 true）才启动计时；重学押后通过锤炼后由主 hook 立即落库推进
+    （不留停留）。计时必须在 reset / 卸载 / `active=false` 时清掉，避免旧定时器推进新卡。
+
+87. **Kokoro 离线模型不进仓库、也不进前端 bundle**（2026-12-17）。`kokoro-js` 只允许在
+    `tools/tts-local.mjs` 里按需 `import('kokoro-js')`；模型文件（`model_quantized.onnx` 约 92MB）
+    放 `<repo>/.kokoro/model`（gitignore；或 `KOKORO_MODEL_DIR`），布局必须是 Hugging Face 的
+    `config.json` / `tokenizer.json` / `tokenizer_config.json` / `onnx/model_quantized.onnx`。
+    服务端用 `KokoroTTS.from_pretrained(localDir, { dtype: 'q8', device })`，模型实例全局复用、
+    合成串行排队（并发跑 ONNX 在 16GB 机器上会吃爆内存）；本地路径传 `from_pretrained` 时统一用 `/`，
+    免得 Windows 反斜杠被当 URL 处理。模型没装时 `/api/tts/engines` 的 `local.reason` 给出
+    `no-model-dir` / `no-models`，不能让它影响 Piper 或 Edge。降级链是 **Edge → Kokoro → Piper → 浏览器**；
+    每种本地引擎各自 60 秒冷却（只记一个 `localDownUntil` 会让 Kokoro 失败后把 Piper 也一起禁掉），
+    手动选本地音色失败时不跨引擎重试。
+
+88. **Kokoro 在 CPU 上比 Piper 慢数倍，Windows 要走 DirectML + 启动预热**（2026-12-17）。
+    实测本机 Ryzen 7 1700：Kokoro CPU 合成 5.4 秒的句子约 9 秒（RTF≈1.7），Piper 约 1.2 秒；
+    官方 int8 ONNX 直接用 `device:'dml'` 会在 `/encoder/.../ConvTranspose` 报 `80070057`
+    （DirectML 不支持那几个 group=512/1090 的 depthwise ConvTranspose）。`tools/kokoro-dml.mjs`
+    把这类 stride=2/kernel=3/pad=1/out_pad=1 的节点改写成等价基础算子，**CPU 输出逐位一致**，
+    DirectML 后同句约 1.8 秒（短句约 0.8 秒）；改写模型缓存在 `.kokoro/dml-model`，不要提交。
+    两个坑：① DirectML 首次推理会编译内核，约多花 1~2 秒——必须在 `appServer.ts` 启动后
+    后台 `warmKokoro()`，否则第一次点朗读仍会明显卡；`KOKORO_WARMUP=0` 可关闭，测试环境
+    Vite 插件里已用 `VITEST` 跳过预热，别让 vitest 去加载 92MB 模型。② DML 初始化/预热失败
+    必须自动回退 CPU（无 GPU、驱动不支持的机器），`KOKORO_DEVICE=cpu` 可强制 CPU 做对比；
+    不要因为没有 GPU 就让 Kokoro 整体不可用。
+
+89. **Kokoro DirectML 的「金属声」是 STFT 相位支路数值不稳定，不是 int8 量化错算**（2026-12-17）。
+    症状：CPU 输出正常，DML 输出高频能量翻倍（同句 6kHz 以上能量占比约 0.09 vs CPU 0.044），
+    听起来刺耳、发金属；换成 fp16 / 本地转 fp32 权重在 DML 上同样出现，因此不能归因于量化。
+    定位：DML 与 CPU 的 `STFT` 算子本身误差仅约 `1.6e-7` RMS；问题来自上游激励信号的微小数值差，
+    到手工 atan2 的 `Pow → Div → Atan → Greater/Where` 链后被放大——DC/Nyquist 等频点虚部理论为 0，
+    CPU 与 DML 的浮点噪声符号相反，`Greater(imag, 0)` 选到相反象限，相位在 ±π 间整圈翻转（2π），
+    再被下游噪声卷积放大成高频金属声。图级修复在 `tools/kokoro-dml.mjs`：先给 `Greater` 的虚部加
+    微小正偏置（`imag > -0.001` 即走正侧），并把幅度 `< 0.005` 的近静音频点相位归零；同步升
+    `KOKORO_DML_PATCH_VERSION` 让 `.kokoro/dml-model` 重建。验证口径：固定 feeds 跑 CPU vs DML，
+    看最终波形 6kHz 以上能量占比/谱平坦度是否回到 CPU 量级，不能只看中间相位；补丁后本机 DML
+    三项实测高频占比分别 0.042/0.033/0.013，与 CPU 的 0.048/0.037/0.014 一致，合成仍约 1–2 秒。
+    排查时不要把中间张量相对误差直接当根因，先分清「算子算错」还是「上游微差穿过不连续分支」。
+    别忘旧音频缓存：服务端 Kokoro 缓存 key 要带 `LOCAL_TTS_CACHE_VERSION`（`tools/tts-core.mjs`），
+    前端 `/api/tts` URL 带 `TTS_AUDIO_REV`（`src/adapters/ttsCache.ts`，两处同步 +1），响应头对本地
+    wav 返回 `Cache-Control: no-store`；否则磁盘旧 wav 或浏览器 7 天缓存会继续放旧的金属声。
+

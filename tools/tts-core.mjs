@@ -10,12 +10,18 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import {
+  KOKORO_VOICES,
   LOCAL_PREFIX,
   PIPER_VOICES,
   SAPI_PREFIX,
+  kokoroStatus,
+  listKokoroVoices,
   listLocalVoices,
+  listPiperVoices,
   listSapiVoices,
+  localStatus,
   piperStatus,
+  synthKokoro,
   synthPiper,
   synthSapi,
 } from './tts-local.mjs'
@@ -25,12 +31,12 @@ import {
  *
  *   edge（默认，在线）  GET /api/tts?voice=en-US-AriaNeural&text=Hello   → audio/mpeg
  *   sapi（离线，系统）  GET /api/tts?voice=sapi:Microsoft%20Zira%20Desktop&text=Hello → audio/wav
- *   local（离线，Linux）GET /api/tts?voice=local:piper-us-lessac&text=Hello → audio/wav
+ *   local（离线，Kokoro / Piper）GET /api/tts?voice=local:kokoro-us-heart&text=Hello → audio/wav
  *   GET /api/tts/words?voice=…&text=…    → 逐词时间戳 JSON（仅 edge；离线引擎为 []）
  *   GET /api/tts/engines                 → { edge, sapi, local: { available, voices } }
  *
- * Edge 连续失败时自动降级到本机 Piper（神经音色）；本机也没有时由前端退回浏览器语音。
- * Piper 降级 60 秒、Edge 降级 20 秒后都会回头重试。
+ * Edge 连续失败时自动降级到本机 Kokoro（92MB int8 ONNX）→ Piper；本机也没有时由前端退回浏览器语音。
+ * 本地引擎降级 60 秒、Edge 降级 20 秒后都会回头重试。
  * 缓存：data/tts/<sha1(engine+voice+text)>.<mp3|wav>（edge 另存同名 .json 逐词时间戳）。
  * 只服务本机自用：文本长度上限、并发上限、硬超时、失败重试、缓存条数上限。
  */
@@ -55,19 +61,26 @@ const MAX_CONCURRENT = 2
 const SYNTH_TIMEOUT_MS = 20000
 const RETRIES = 1
 const MAX_CACHE_FILES = 800
+/**
+ * 离线 Kokoro 语音缓存代数：模型、推理补丁或后处理只要可能改变听感就 +1。
+ * 旧缓存（例如 DirectML 金属声版本生成的 wav）因此不会再被命中。
+ */
+export const LOCAL_TTS_CACHE_VERSION = 2
 /** Edge 失败后先走本地引擎多久，再回头重试 Edge。 */
 const EDGE_RETRY_MS = 20000
-/** Piper 失败后先降级多久，再回头重试 Piper。 */
-const PIPER_RETRY_MS = 60000
+/** 本地离线引擎（Kokoro / Piper）失败后先降级多久，再回头重试。 */
+const LOCAL_RETRY_MS = 60000
 
-
-const LOCAL_VOICE_MAP = new Map(
-  PIPER_VOICES.map((v) => [v.id, { ...v, kind: 'piper' }]),
-)
+const LOCAL_VOICE_MAP = new Map([
+  ...PIPER_VOICES.map((v) => [v.id, { ...v, kind: 'piper' }]),
+  ...KOKORO_VOICES.map((v) => [v.id, { ...v, kind: 'kokoro' }]),
+])
 /** 当前是否处于「Edge 降级期」；0 = 正常。 */
 let edgeDownUntil = 0
 /** 当前是否处于「Piper 降级期」；0 = 正常。 */
 let piperDownUntil = 0
+/** 当前是否处于「Kokoro 降级期」；0 = 正常。 */
+let kokoroDownUntil = 0
 
 /** 正在合成的任务（同一 key 不重复合成）。 */
 const inflight = new Map()
@@ -184,20 +197,32 @@ export function pickVoiceFor(voices, lang, gender) {
 }
 
 /**
- * Edge 失败时挑一个同口音/同性别的 Piper 音色；没装 Piper 就交给浏览器语音。
- * 导出只为测试（这里曾经把 `listLocalVoices` 写成没导入的 `listPiperVoices`，
- * 一句 TTS 请求直接 502，见 tts-core.test.mjs）。
+ * Edge 失败时挑本地兜底音色：优先 Kokoro（同口音/性别），再 Piper；都没装就交给浏览器语音。
+ * 返回多个候选时按顺序尝试，上一个失败会把它打入冷却期再试下一个。
  */
 export function localFallbackTargets(edgeVoice) {
-  const piper = pickVoiceFor(listLocalVoices(), edgeLangFor(edgeVoice), edgeGenderFor(edgeVoice))
-  return piper ? [{ engine: 'local', voice: piper.id, ext: 'wav' }] : []
+  const lang = edgeLangFor(edgeVoice)
+  const gender = edgeGenderFor(edgeVoice)
+  const out = []
+  for (const voices of [listKokoroVoices(), listPiperVoices()]) {
+    const pick = pickVoiceFor(voices, lang, gender)
+    if (pick) out.push({ engine: 'local', voice: pick.id, ext: 'wav' })
+  }
+  return out
 }
 
 function targetConfig(target) {
   return target.engine === 'local' ? LOCAL_VOICE_MAP.get(target.voice) || null : null
 }
 
-/** 手动选了 Piper 但失败时不再换另一个引擎，直接让前端退回浏览器语音。 */
+/** 缓存文件 key；Kokoro 带上合成代数，避免旧版音频继续命中。 */
+export function ttsCacheKey(text, target, version = LOCAL_TTS_CACHE_VERSION) {
+  const parts = [target.engine, target.voice, text]
+  if (targetConfig(target)?.kind === 'kokoro') parts.push(`kokoro-v${version}`)
+  return createHash('sha1').update(parts.join('\n')).digest('hex')
+}
+
+/** 手动选了 Kokoro / Piper 但失败时不再换另一个引擎，直接让前端退回浏览器语音。 */
 function fallbackTargets(target) {
   return target.engine === 'edge' ? localFallbackTargets(target.voice) : []
 }
@@ -205,13 +230,15 @@ function fallbackTargets(target) {
 function targetDownUntil(target) {
   if (target.engine === 'edge') return edgeDownUntil
   const v = targetConfig(target)
-  return v?.kind === 'piper' ? piperDownUntil : 0
+  if (v?.kind === 'piper') return piperDownUntil
+  if (v?.kind === 'kokoro') return kokoroDownUntil
+  return 0
 }
 
 function fallbackFileFor(target, file) {
-  if (target.engine === 'edge') return `${file}.local.wav`
+  if (target.engine === 'edge') return `${file}.local.v${LOCAL_TTS_CACHE_VERSION}.wav`
   const v = targetConfig(target)
-  return v?.kind === 'piper' ? `${file}.fallback.wav` : null
+  return v?.kind === 'piper' || v?.kind === 'kokoro' ? `${file}.fallback.wav` : null
 }
 
 
@@ -221,6 +248,7 @@ async function synthOnce(text, target, outPath, wordsPath) {
   if (target.engine === 'local') {
     const v = targetConfig(target)
     if (v?.kind === 'piper') return synthPiper(text, v.model, outPath)
+    if (v?.kind === 'kokoro') return synthKokoro(text, v.voiceId, outPath)
     throw new Error(`unknown local voice: ${target.voice}`)
   }
   return synthEdge(text, target.voice, outPath)
@@ -311,9 +339,9 @@ export function planAttempts(
 }
 
 /**
- * 按兜底链逐级合成：Edge → Piper；手动选 Piper 时只试 Piper。
+ * 按兜底链逐级合成：Edge → Kokoro → Piper；手动选本地音色时只试它自己。
  * 失败一次就把对应引擎打入临时降级期，后续请求直接走下一级，避免每句都等超时。
- * Piper 也没有/失败时由前端退回浏览器语音。
+ * 本地引擎也没有 / 也失败时由前端退回浏览器语音。
  */
 async function synthWithFallbacks(text, target, file) {
   const fallbackFile = fallbackFileFor(target, file)
@@ -344,7 +372,9 @@ async function synthWithFallbacks(text, target, file) {
     } catch (e) {
       lastErr = e
       if (attempt.engine === 'edge') edgeDownUntil = Date.now() + EDGE_RETRY_MS
-      if (targetConfig(attempt)?.kind === 'piper') piperDownUntil = Date.now() + PIPER_RETRY_MS
+      const kind = targetConfig(attempt)?.kind
+      if (kind === 'piper') piperDownUntil = Date.now() + LOCAL_RETRY_MS
+      if (kind === 'kokoro') kokoroDownUntil = Date.now() + LOCAL_RETRY_MS
       // 只有「主目标自己失败」才需要展开兜底；降级期里队列第 0 个已经是兜底了。
       if (attempt === target) pushFallbacks()
     }
@@ -354,7 +384,7 @@ async function synthWithFallbacks(text, target, file) {
 
 /**
  * 确保音频已缓存，返回实际要服务的文件（在线 mp3 / 本地 wav）。
- * 自动兜底：Edge → Piper；降级期结束后回头重试上级引擎。
+ * 自动兜底：Edge → Kokoro → Piper；降级期结束后回头重试上级引擎。
  */
 async function ensureAudio(text, target, file, cacheDir) {
   const hit = pickAudio(target, file)
@@ -396,11 +426,15 @@ function bad(res, code, msg) {
 async function handleEngines(res) {
   const sapi = await listSapiVoices()
   const local = listLocalVoices()
-  // reason：本机离线引擎为什么没出现（no-binary / no-voices-dir / no-models / ok）。
+  // reason：本机离线引擎为什么没出现（ok / no-package / no-model-dir / no-models /
+  // no-binary / no-voices-dir；Kokoro 优先，其次 Piper）。
   // 前端目前只按 voices 决定要不要显示那一组，reason 是给排障和日志看的事实。
-  const reason = piperStatus()
+  const reason = localStatus()
   if (reason !== 'ok') {
-    console.info(`[tts] 离线本地语音不可用：${reason}（详见 docs/TESTING.md §4「离线 TTS（Piper）」）`)
+    console.info(
+      `[tts] 离线本地语音不可用：${reason}（Kokoro: ${kokoroStatus()}，Piper: ${piperStatus()}；` +
+        '详见 docs/TESTING.md §4「离线 TTS（Kokoro / Piper）」）',
+    )
   }
   res.statusCode = 200
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
@@ -437,7 +471,7 @@ export async function handleTts(req, res, { cacheDir }) {
   if (!text) return bad(res, 400, 'missing text')
   if (text.length > MAX_TEXT) return bad(res, 413, 'text too long')
 
-  const key = createHash('sha1').update(`${target.engine}\n${target.voice}\n${text}`).digest('hex')
+  const key = ttsCacheKey(text, target)
   const file = join(cacheDir, `${key}.${target.ext}`)
 
   // 只查缓存、不合成（增量预生成用来找「缺哪几句」）
@@ -476,7 +510,10 @@ export async function handleTts(req, res, { cacheDir }) {
     res.statusCode = 200
     res.setHeader('Content-Type', out.ext === 'wav' ? 'audio/wav' : 'audio/mpeg')
     res.setHeader('Content-Length', st.size)
-    res.setHeader('Cache-Control', 'public, max-age=604800')
+    // 浏览器别长期缓存 /api/tts：本地语音升级/换模型后旧音频会立刻过期，服务端自己有磁盘缓存。
+    // Edge 真在线返回 mp3 时保留 7 天缓存；降级出的本地 wav 一律 no-store。
+    const cacheInBrowser = target.engine === 'edge' && out.ext === 'mp3'
+    res.setHeader('Cache-Control', cacheInBrowser ? 'public, max-age=604800' : 'no-store')
     if (req.method === 'HEAD') {
       res.end()
       return true

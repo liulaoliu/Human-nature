@@ -1,6 +1,231 @@
 # 交接记录
 
-最近一次：**2026-12-03** · 上一次：**2026-12-01**
+最近一次：**2026-12-04** · 上一次：**2026-12-03**
+
+## 2026-12-04（第三轮：两条索引都补齐成「不回表」）
+
+> 起因是用户说「债还剩两条」：① 选择器虚拟滚动 ② `title` 没索引、没 FTS5。
+> 结果两条都没照原样做 —— ② 上一轮已经把索引建了但**建得不完整**，① 量下来**还没到阈值**。
+> **这一轮没有改一行 SQL**，全部收益来自索引列。
+
+### 结论先说
+
+| 原来的判断 | 实际情况 |
+|---|---|
+| `title` 没索引（第二轮已建 v15） | 建了，但**漏了要返回的 `created_at` / `updated_at`** → 每行回表，17.7ms 而不是 0.11ms |
+| 「17ms 已经是索引的极限」 | 不是。补成覆盖索引后 **0.11ms（160 倍）**，只多 0.05MB |
+| 选择器要虚拟滚动 | 1,033 篇实测不卡（首屏只加载当前这本 66 篇）。**没到阈值，记进 `TODO.md` T1** |
+| 日志打开 120ms 是传输问题 | 不是。响应体 **2.1MB**，gzip 之后才 642KB；**80ms 是 SQL + 映射** |
+| 投影只有 0.44MB | **错，实测 2.1MB**。只算了「有 `at` 的文本」，漏了整句 text、全部 14,407 条词条、JSON 开销 |
+
+### schema v15 → v17
+
+- **`SCHEMA_V16`**：`DROP` + `CREATE` 重建 `idx_articles_catalog`，把 `created_at` / `updated_at`
+  追加进索引。**为什么必须新开版本而不是改进 v15**：`CREATE INDEX` 遇到同名索引会静默跳过、
+  不会改列，已经跑过 v15 的库永远拿不到新列。
+- **`SCHEMA_V17`**：新建 `idx_lang_points_article_sentence(article_id, sentence_id, ordinal, id,
+  source, structure, grammar, at)`。病根是 `EXISTS (lang_points WHERE article_id = s.article_id
+  AND sentence_id = s.id)` 只有两个**单列**索引，SQLite 只能挑一个用、回来再核对另一列。
+  **`article_id` 必须在前** —— 换成 `(sentence_id, article_id)` 等于没建。
+
+### 实测（真实库 `data/xueba.db` 副本，1,033 篇）
+
+| 查询 | 无索引 | v15 | v16 / v17 |
+|---|---|---|---|
+| 目录第一页 | 92.1ms | 17.5ms | **0.11ms** |
+| 目录第 2 页（keyset） | 91.7ms | 17.8ms | **0.13ms** |
+| 标题搜索 `%econom%` | 90.2ms | 0.4ms | **0.30ms** |
+| 语言点投影的句子查询 | 38.5ms | 38.5ms | **14.4ms** |
+| 语言点投影（SQL + 映射） | — | 120.6ms | **81.2ms** |
+
+迁移 130ms，索引合计 8,756KB → 9,988KB（+1.2MB），库 94.5MB。
+迁移已在用户库上跑过（重启 5173 时自动执行，备份 `data/backups/xueba-v15-*.db`），
+重启后 `PRAGMA user_version = 17`、两条索引都在、句子查询计划已变成
+`SEARCH lp EXISTS USING COVERING INDEX idx_lang_points_article_sentence (article_id=? AND sentence_id=?)`。
+
+### 服务端接口实测（重启后，`/api/store/*`）
+
+`/health` 200（`version: 17`）、`/books` 200（14 本 / 1033 篇）、目录第一页 200（100 条
+`hasMore=true`）、`"单篇"` 第 2 页正常收尾、搜索 `q=econom` 200（23 篇）、
+`/articles/digest?limit=200` 200（63 篇）。`limit=500` 翻 3 页去重 **1,033 篇，不漏不重**。
+
+稳态耗时（含 JSON + gzip + 传输，连打 6–8 次取 min / 中位）：
+
+| 接口 | min | 中位 | 响应体 |
+|---|---|---|---|
+| `/health` | 3.6ms | 15.2ms | 极小 |
+| `/books` | 4.3ms | 15.3ms | 1KB |
+| `/articles/meta?limit=100` | 3.6ms | 14.4ms | 21KB |
+| `/articles/meta?q=econom` | 1.9ms | 12.9ms | 5KB |
+| `/articles/digest?limit=200` | 132ms | 137ms | 2159KB（gzip 642KB） |
+
+**digest 那 132ms 没降到「80ms 量级」，得说清楚**：v17 只治了句子段（38.5 → 14.4ms），
+剩下的账是 —— 篇目录 0.2ms + 句子 15.0ms + 语言点 8.6ms + **词条 32.5ms** + JSON 7.5ms
+≈ 64ms 的 SQL/序列化。直接调 `store.listArticleDigestPage()` 绕开 HTTP 实测 **81.2ms**
+（差的十几毫秒是行映射），再加 HTTP 与传输约 50ms 就是 132ms。
+另外**首次**请求还要叠一次 gzip 66ms（连打 8 次：180 → 144 → 138 → 143 → 133 → 121 → 146 → 131，
+缓存在工作，body 稳定 sha1 一致）。词条段那 32.5ms 是 `lang_point_terms` **整表**
+（14,407 行恰好等于全表），试过五种替代方案都更差或只赚 12ms —— 判断为**不做**，
+记进 `TODO.md` T5。
+
+### 这轮的测试
+
+- `server/sqliteStore.digestIndex.test.ts`（**新增，4 条**）：v17 索引列顺序、句子查询
+  `USING COVERING INDEX`、语言点段免回表、从 v16 升级到 v17 的迁移。
+- `server/sqliteStore.catalogIndex.test.ts`（5 → **6 条**）：三处断言从 `USING INDEX` 改成
+  **`USING COVERING INDEX`**（`USING INDEX` 正是 v15 的病），新增 v15→v16 迁移用例。
+- 两份都**只盯查询计划，不盯毫秒** —— 毫秒随机器/页缓存抖，计划不抖。
+
+### 刻意没做的
+
+- **选择器虚拟滚动**：`TODO.md` T1，触发条件「单次渲染 > 2,000 节点」。到时候用
+  `IntersectionObserver` 做**组级懒渲染**，**别引 `react-virtual`**（折叠/搜索/当前项高亮三套交互，
+  套库反而写更多适配），并注意 `revealCurrent()` 要改成「先跳组、再组内定位」。
+- **FTS5**：`TODO.md` T2，触发条件「> 2 万篇」或要做正文搜索。
+- **词条段那 46ms**：`TODO.md` T5。`lang_point_terms` 要按 `lang_point_id IN (3,293 个 id)` 取
+  14,407 行 —— **恰好是整张表**，seek 基本白做。试过五种方案（前缀范围扫 59ms / 临时表 JOIN
+  118ms / `group_concat` 46ms / 去掉 `ORDER BY` 16ms），唯一治本的「加 `article_id` 冗余列」
+  是 21.8ms，**只赚 12ms**，不划算。
+
+### 给下一个 agent 的两句话
+
+1. **看到「已有索引还慢」，第一件事是 `EXPLAIN QUERY PLAN` 看有没有 `COVERING`。**
+   这一轮两个病都是「索引在，但查询没能在索引里完成」—— 一次漏返回列，一次谓词列顺序反了。
+   都是 20–40 倍差距，都不改 SQL。
+2. **写性能断言别写 `USING INDEX`，要写 `USING COVERING INDEX`。** 前者会把回表状态也放过，
+   v15 就是这么混过去一整轮的。
+
+## 2026-12-04（还债：分页之后的四处全量读取）
+
+> 给下一个接手的 agent：先读根目录 `AGENTS.md`（新增了「读写只碰需要的那一块」一节）、
+> `docs/ARCHITECTURE.md` **§三·十二**、`docs/PERF-NOTES.md §20–§25`。
+> 2026-12-03 那轮把目录/正文分层 + 按书分页做完了，但分页只治了「首屏和目录」——
+> 这一轮把剩下的四处「规模不随分页走」按顺序清掉了。
+
+### 当前状态
+
+- 分支 `main`，HEAD 见 `git log -1`；本轮工作树见 `git status`。
+- **schema 现在是 v17**（第一轮无变化；第二轮 v15、第三轮 v16 + v17，见上）。
+- 服务：5173 是常驻 prod；开发用 `dev.cmd` / `npm run dev:5174`。
+  **5173 上若还是旧进程，`/api/store/books`、`/api/store/articles/digest` 会 404**，
+  要用新接口得重启服务（`node server/stop.ts` → `node server/silent-start.ts`）。
+
+### 这轮清的债（对应 12-03 交接的「建议顺序」第 5–7 条）
+
+| # | 债 | 做法 | 提交 |
+|---|---|---|---|
+| 7 | 保存 / 导入后 `repo.list()` 回读整库 | `core/savedList.ts` 的 `applySavedPatch` + `SavedListUpdate`，单篇写只并那一条 | `a6e08a3` + `ab2f60a` |
+| 5a | 标题搜索留在客户端（分页后静默搜不到） | 搜索挪服务端 `?q=` + `likePattern` 转义；去抖 250ms；游标按「范围+搜索词」分开（`catalogKey`） | `42a0df8` + `bd7f0ff` |
+| 6 | 日志 / 打印 / 浏览 / 自动补全拉 23.7MB 整库正文 | 新增 `GET /articles/digest` 语言点投影（实测 2.1MB）+ `useArticleProjection`；只剩导出拉全量 | 见下 |
+
+### 这轮新增的关键文件
+
+- `server/articleDigest.ts` + `server/sqliteStore.digest.test.ts`（11 条）
+- `src/core/articleDigest.ts` + `.test.ts`（15 条）+ `.contract.test.ts`（5 条，钉两端口径）
+- `src/reader/hooks/useArticleDigest.ts`（拉投影，`rows: null` = 没拉到）
+- `src/reader/hooks/useArticleCatalog.ts`（拉全库轻量目录，打印索引 / 词库浏览用）
+- `src/reader/hooks/useArticleProjection.ts`（把上面两个 + `fullEnabled` 打包成一个出口）
+- `src/core/savedList.ts`（`applySavedPatch` / `orderSavedArticles`）
+
+### 这轮立的规矩（**这才是重点，别只当修法看**）
+
+这次连着四次踩到同一个形状：**数据长大了，读取形状没变**，而且它**不报错**。
+所以规矩不能只写在交接文档里，已经落到三处可执行的地方：
+
+1. **`docs/ARCHITECTURE.md` §三·十二**：「读写都要只碰需要的那一块」——
+   目录/内容分开、要扫全库就加投影、搜索跟着数据走、写只碰动过的那几条、
+   `null` ≠ 空数组、全量入口唯一；后面附**落地顺序**（服务端纯函数 → 契约测试 →
+   adapter 可选方法 + 离线兜底 → 视图层一次删净旧调用点）和「顺序错了会返工」。
+2. **`AGENTS.md`**：「读写只碰需要的那一块（硬规则）」——开工前四问 + R10 + `null` 语义。
+3. **架构门禁 R10**（`tool/check_architecture.mjs`）：`src/reader/` 下出现
+   `ensureSavedFull(` 或 `.list()` 直接失败，白名单只有 `useArticleBootstrap` /
+   `exportFiles` / `backupIO`。**已实测能拦**（临时造一个违规文件即报错，随后删掉）。
+4. **`docs/TESTING.md` §3 踩坑 82 / 83**：82 = 性能债不会自己报错，只有量才拦得住；
+   83 = hook 测试里 `renderHook` 回调内新建 ref = 永远拉不到数据（这轮撞了两次，
+   失败长相极误导：`expected undefined to deeply equal [...]`）。
+
+### 仍然没做的
+
+> 2026-12-04 第二轮已处理掉原第 2 条（标题搜索没索引）：见 `docs/STORAGE.md` 的 **v15 / v16 索引**。
+> 剩下的四条**都写进 `TODO.md` 的「潜在技术债」**，每条带量级阈值 —— 没到阈值别提前优化。
+
+1. **文章选择器虚拟滚动**（`TODO.md` T1）：上限还是「一页 100 条 + 手动加载更多」。
+   实测 1,033 篇不卡；单次渲染 **> 2,000 个节点** 再动。
+2. ~~**`title` 上没索引、没有 FTS5**~~ → **索引已做**（v15 建、v16 补齐成覆盖，搜索 90ms → 0.3ms）；
+   **FTS5 仍未做**（`TODO.md` T2）：`LIKE '%词%'` 的前缀通配符用不上 B 树，
+   十万级 / 正文搜索要靠 FTS5，触发条件是 **> 2 万篇**。
+3. **启动对账仍延后**（`TODO.md` T3）：现在只有打开**导出面板**才触发
+   `ensureSavedFull()` → `reconcile()`；纯阅读不导出的用户，离线改动可能迟迟不同步。
+4. **`HybridArticleRepo.list()` 仍是全量兜底路径**（`TODO.md` T4，老服务端 / 离线），
+   这是有意保留的退路，不是漏改。
+5. **语言点投影的词条段 46ms 没优化**（`TODO.md` T5）：`lang_point_terms` 有 14,407 行、
+   取它就是全表扫，试过五种更差的方案，唯一治本的加冗余列只赚 12ms。整份投影 87.5ms 够用，
+   触发条件是词条 **> 5 万条** 或投影 **> 200ms**。
+
+## 2026-12-04（第二轮：目录查询的覆盖索引）
+
+> 这一轮只做一件事，但推翻了我上一轮写在交接里的判断，所以单独记。
+
+**上一轮留下的判断是错的**：我写的是「`title` 上没索引，十万级要靠 FTS5」。
+实测下来，**1,033 篇时目录翻页和标题搜索各要 90ms，而根因不是 `LIKE`**。
+
+**根因**：`articles` 是一行装着整份 payload 的宽表（实测 25.0MB / 6306 页）。
+目录查询要读 `title` / `book` / `source_key` / `created_at`，这些列**都不在主键索引里**，
+SQLite 只能 `SCAN articles` + `USE TEMP B-TREE FOR ORDER BY` —— 整表扫完再排序。
+
+关键对照（同一张库，只改 SELECT 的列）：
+
+| 语句 | 耗时 | 计划 |
+|---|---|---|
+| `SELECT id FROM articles` | 0.45ms | `SCAN articles USING COVERING INDEX sqlite_autoindex_articles_1` |
+| `SELECT title FROM articles` | **92.2ms** | `SCAN articles` |
+| `SELECT id, title FROM articles` | **92.3ms** | `SCAN articles` |
+| `... WHERE title LIKE '%zzz%'`（0 命中） | **91.8ms** | `SCAN articles` |
+| `... WHERE LENGTH(title) > 0`（不 LIKE） | **90.7ms** | `SCAN articles` |
+
+→ **只要有 `title`，90ms 就到手了，跟搜不搜、排不排序无关。** 因为 `articles` 主键是
+`id`（非覆盖的普通行存），要拿任何非索引列都得回表读 payload 所在的页。
+
+**修法**：`SCHEMA_V15` 建表达式覆盖索引
+
+```sql
+CREATE INDEX IF NOT EXISTS idx_articles_catalog ON articles(
+  COALESCE(created_at, updated_at), title, id, book, source_key
+);
+```
+
+效果（真实库 `data/xueba.db` 副本上跑 v15 迁移实测）：
+
+| 查询 | 迁移前 | v15 | v16（覆盖，最终） |
+|---|---|---|---|
+| 目录第一页 | 92.1ms | **17.5ms** | **0.11ms** |
+| 目录第 2 页（keyset） | 91.7ms | **17.8ms** | **0.13ms** |
+| 标题搜索 `%econom%` | 90.2ms | **0.4ms** | **0.30ms** |
+
+迁移耗时 1.6s（99MB 库），库体积 94.4 → **94.5MB**（索引 0.13 → 0.18MB）。
+
+**17.5ms 不是终点，v16 才是 —— 这是本轮最值钱的一课。** 上面那次「加索引后还有 17ms」
+其实是**回表**的价钱：v15 的索引带了 `book` / `source_key`，却漏了目录行**要返回的**
+`created_at` / `updated_at`，于是每命中一行都得回数据页取这两列。计划当时是
+`SCAN articles USING INDEX`（有索引、但没覆盖），不是 `USING COVERING INDEX`。
+v16 先 `DROP` 再重建同名索引补齐这两列，17.7ms → **0.11ms（160 倍）**，多花 0.05MB。
+
+**三条必须记住的约束**（已写进 `docs/STORAGE.md`）：
+1. 索引第一列是**表达式** `COALESCE(created_at, updated_at)`，必须与
+   `server/articlePaging.ts` 的 `META_ORDER_KEY` **逐字一致**，否则 SQLite 认不出来、
+   照样 temp b-tree 排序 —— 也就是说**以后改排序键，必须同时改索引**。
+2. **索引必须把 SELECT 要返回的列全带上**。少一列就整体作废，从 `COVERING` 退回回表 ——
+   「差不多」在这里不存在。v15 漏两列 = 慢 160 倍。
+3. 搜索仍是 `title LIKE '%词%'`，**前缀通配符用不上 B 树**。它快是因为只扫 0.18MB
+   索引页而不是 25MB 数据页，**不等于有了全文索引**。十万级 / 正文搜索仍要 FTS5。
+
+**回归测试盯查询计划，不盯毫秒**：`server/sqliteStore.catalogIndex.test.ts`（6 条）断言
+计划里出现 **`USING COVERING INDEX idx_articles_catalog`** 且**没有** `TEMP B-TREE`。
+注意断言里必须有 `COVERING` —— 只写 `USING INDEX` 的话，v15 那种回表状态也会通过
+（我们就是这么放过它一整轮的）。毫秒数随机器/缓存波动，计划不会。
+
+**遗留的债**：`TODO.md` 新开了「潜在技术债」一节（T1 虚拟滚动 / T2 FTS5 / T3 启动对账 /
+T4 全量兜底 / T5 词条段 46ms），每条都写了**量级阈值**和「到时候怎么改」。没到阈值就别提前优化。
 
 ## 2026-12-03（文章库扩容 / 首屏性能）
 
@@ -12,9 +237,11 @@
 
 - 分支 `main`，**HEAD `818a27c` + 本轮两个提交，尚未 push**（起始点 `1eb68ca` 时领先 20 个）。
 - 无 schema 变化；没有新增 HTML 入口 / 路由。
-- 实时数据：**1,033 篇已保存文章 / 14 本书**（13 期 The Economist EPUB + 原来的 2016-09-10 期）。
-- 服务：5173 是常驻 prod（`mode: "static"`，服务 `dist/`）；开发用 `dev.cmd` / `dev.sh` / `npm run dev:all`（5174），不要把 dev 起在 5173。
-  （2026-12-04：已重建 `dist/` 并重启常驻服务，`/api/store/books`、按书分页接口在 5173 正常。）
+- 实时数据：**1,182 篇已保存文章 / 16 本书**（15 期 The Economist EPUB + 原来的 2016-09-10 期）。
+  2026-12-16 补导 `2026-12-05`（75 篇）与 `2026-12-12`（73 篇），命令
+  `npx vite-node tools/import-te-epub.mjs --issue=YYYY-MM-DD`（服务端 5173 需在跑）。
+- 服务：5173 是常驻 prod（`mode: "static"`，服务 `dist/`）；开发用 `dev.cmd` / `dev.sh` /
+  `npm run dev:5174`（或 `dev:all`），不要把 dev 起在 5173。
 - 门禁：`npm run gates` 全绿 —— **374 个测试文件 / 3212 passed / 5 skipped**，
   tsc + server typecheck + 上帝文件 + hook 体量 + 架构 R1–R9 + vocab-sense + ESLint 全过。
 
@@ -156,16 +383,32 @@
    **仍未做**：文章选择器虚拟滚动 / 服务端标题搜索；SQLite FTS5 正文搜索。
    另外「全部」这个范围仍是「不带 `book` 参数」，从所有书里按
    `COALESCE(created_at, updated_at)` → title → id 的顺序翻页（不按书分组）。
-2. **学习日志 / 打印 / 全库浏览 / 导出仍然会 `ensureSavedFull()` 拉全量正文。**
-   这是有意的过渡，不是最终形态；到大数据量要改成服务端聚合或按范围分页。
-3. **跨文章语言点自动补全依赖全量正文。**
-   首屏只加载当前篇正文时，`useLibraryAutoFill` 只能看到当前文章的语言点；
-   打开日志/导出拉全量后才会把历史文章补全。当前可接受，后续最好在服务端做。
-4. **启动对账延后。**
-   离线新建 / 待上传的文章，要等 `ensureSavedFull()` 被面板或导出触发时才 `reconcile()`。
-   如果用户一直只阅读、不打开这些面板，离线改动可能迟迟不同步。
-5. **保存 / 导入后仍会 `repo.list()` 拉全量。**
-   `useArticleSave` / `useArticleImport` 里还有整库刷新；下一轮可以改成只更新当前文章的元数据与正文缓存。
+2. **~~学习日志 / 打印 / 全库浏览 / 导出仍然会 `ensureSavedFull()` 拉全量正文。~~ 已做（2026-12-04）。**
+   现在只有「导出备份 / 导出文章包」还调 `ensureSavedFull()`（它本来就需要整份正文）。
+   其他面板改吃两种瘦身投影：
+   - `GET /articles/digest`（`server/articleDigest.ts` + `core/articleDigest.ts`）→ 只有
+     「带语言点的句子 + 语言点七字段」，**实测 2.1MB**（整库 payload 23.7MB，小 11.3 倍）。
+     日志、全库浏览、跨文章语言点自动补全用它。
+     ⚠️ 我一开始在文档里写的 0.44MB 是错的 —— 那个数只算了「有 `at` 的文本」，漏了整句 text、
+     全部 14,407 条词条和 JSON 结构开销；第三轮实测纠正（见 `docs/PERF-NOTES.md §23`）。
+   - `GET /books` + 分页目录 → 打印索引 / 词库浏览只要 `id` + 标题 + 别名（222KB 明文），
+     按篇归属在词库自带的 `articleEntries` 里，正文一条都不读。
+   接线全在 `src/reader/hooks/useArticleProjection.ts`（`digest` / `catalog` / `fullEnabled`），
+   由 URL 面板状态开关，拉过不重拉。**门禁 R10 会拦**：`src/reader/` 下出现
+   `ensureSavedFull(` 或 `.list()` 直接失败（白名单只有 `useArticleBootstrap` / `exportFiles` / `backupIO`）。
+3. **~~跨文章语言点自动补全依赖全量正文。~~ 已做（2026-12-04）。**
+   `useLibraryAutoFill` 现在吃 `useArticleProjection` 的 `articlesForAutofill`：
+   投影拉到了就用投影（全库），没拉到才回退当前页。`null` 与空数组严格区分 ——
+   `null` = 没拉到（回退），空数组 = 全库真没有（不能回退，否则冒出别处没有的篇）。
+4. **启动对账仍延后（未变）。**
+   离线新建 / 待上传的文章，要等 `ensureSavedFull()` 被**导出面板**触发时才 `reconcile()`。
+   如果用户一直只阅读、不导出，离线改动可能迟迟不同步。这条没动过，仍是已知取舍。
+5. **~~保存 / 导入后仍会 `repo.list()` 拉全量。~~ 已做（2026-12-04）。**
+   单篇写路径（`useArticleSave` 的存 / 删 / 改名，`useArticleImport` 的新建 / 多文件 / EPUB）
+   改成 `setSaved((prev) => applySavedPatch(prev, { upsert / remove }))`，
+   只把动过的那几条并进目录，不再回读整库。口径收在 `src/core/savedList.ts`（见 ARCHITECTURE）。
+   **例外（有意保留）**：`backupIO` 的覆盖导入 / 合并导入是整库级操作、且会跨页跨书，
+   仍用全量刷新；那两处别改。
 6. **元数据占位没有 `origin`。**
    文章选择器里的来源小标签要等 `loadSavedById` 拉到全文后才出现；不影响打开文章。
 
@@ -205,10 +448,19 @@
 2. ~~做 `/books` + `/articles/meta?book=&cursor=&limit=`~~ **已做**（commit `6fe3ef8`）。
 3. ~~再把 `useArticleBootstrap` 改成「书目录 + 当前书元数据」~~ **已做**（首屏只拉当前书第一页）。
 4. ~~文章选择器按当前书渲染；需要「全部」时用分页/搜索~~ **已做**（选择器底部「加载更多 ↓」）。
-5. **接着做**：文章选择器虚拟滚动 / 服务端标题搜索（1,033 篇现在还行，上万条会卡渲染）。
-6. **接着做**：日志 / 打印 / 全库浏览 / 导出 / 跨文章语言点自动补全仍 `ensureSavedFull()` 拉全量正文。
-   这是当前最大的一处「规模不随分页走」的债。
-7. **接着做**：`useArticleSave` / `useArticleImport` / `backupIO` 保存或导入后仍 `repo.list()` 拉全量。
+5. ~~**接着做**：文章选择器虚拟滚动 / 服务端标题搜索（1,033 篇现在还行，上万条会卡渲染）。~~
+   **服务端标题搜索已做**（2026-12-04，`?q=` + `likePattern` + `useArticleBootstrap` 的去抖与
+   `catalogKey`）。**虚拟滚动仍未做**：选择器上限还是「一页 100 条 + 手动加载更多」，
+   上千条命中时渲染会慢。`title` 上还没索引，十万级要靠 FTS5（见第 8 条）。
+6. ~~**接着做**：日志 / 打印 / 全库浏览 / 导出 / 跨文章语言点自动补全仍 `ensureSavedFull()` 拉全量正文。~~
+   **已做**（2026-12-04）：加了 `GET /articles/digest` 语言点投影（实测 2.1MB，替代 23.7MB 整库）
+   与 `useArticleProjection`（`digest` / `catalog` / `fullEnabled` 三条开关）。
+   现在只有导出备份 / 导出文章包还拉全量 —— 那是它本来就需要的东西。
+   **设计规矩已落成三处**（别只当这次的修法看）：`docs/ARCHITECTURE.md` §三·十二、
+   `AGENTS.md` 的「读写只碰需要的那一块」、**门禁 R10**（`tool/check_architecture.mjs`）。
+7. ~~**接着做**：`useArticleSave` / `useArticleImport` / `backupIO` 保存或导入后仍 `repo.list()` 拉全量。~~
+   **已做**（2026-12-04，`src/core/savedList.ts` + `applySavedPatch`）：单篇存/删/改名与新建/多文件/EPUB 导入
+   都只把动过的那几条并进目录；`backupIO` 的覆盖/合并导入是有意保留的全量刷新。
 8. **可选**：给 `words` / `article_sentences` 上 SQLite FTS5 做正文搜索。
 9. 每完成一个主题单独 commit，提交前跑门禁。
 
@@ -561,7 +813,8 @@ curl http://127.0.0.1:5173/api/store/learning
 - 每次学习记录写入前必须先快照；恢复前也快照；答题事件是 append-only，恢复旧快照时保留当前事件。
 - 词库自动补全只走 `core/libraryAutoFill.ts`，React 里只有一个 effect 调它，依赖不放 `library`。
 - 日期键只认 `core/activity.ts` 的 `dayKeyLocal` / `calendarDayKey`；事件里已落 `day`，服务端不另算日期。
-- 不要再引入 espeak；TTS 链是 Edge → Piper → 浏览器 `speechSynthesis`。
+- 不要再引入 espeak；TTS 链是 Edge → Kokoro → Piper → 浏览器 `speechSynthesis`。
+- Kokoro 在 Windows 默认尝试 DirectML（`tools/kokoro-dml.mjs` 改写缓存到 `.kokoro/dml-model`，失败自动回退 CPU；`KOKORO_DEVICE=cpu` 强制 CPU）；服务启动后的 `warmKokoro()` 预热别删，否则首次朗读会等模型加载 + DirectML 内核编译。
 - 新 schema 迁移前自动整库备份；`sqliteStore.js` 698 行、`sqliteLearning.js` 626 行，
   接近 800 行门禁，新增存储逻辑优先拆 `server/sqlite*.js`。
 - 提交前跑 `npm run gates`；上帝文件基线只准往下调。
