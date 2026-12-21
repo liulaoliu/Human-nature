@@ -8,6 +8,7 @@ import { langEntries, wordEntries } from '../../core/entryKind'
 import LangPointList from './LangPointList'
 import BackupHealth from './BackupHealth'
 import LearningSnapshots from './LearningSnapshots'
+import PhoneSyncInfo from './PhoneSyncInfo'
 import { fmtDur } from '../format'
 import { calendarDayKey } from '../../core/activity'
 import RoundSizeSelect from './RoundSizeSelect'
@@ -449,6 +450,7 @@ export default function SideVocab({
       </div>
 
       <BackupHealth />
+      <PhoneSyncInfo />
       <LearningSnapshots />
 
       {statsOpen && (

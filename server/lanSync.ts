@@ -63,20 +63,72 @@ export function loadOrCreateLanToken(
   return token
 }
 
+/** 电脑可被手机访问的一个局域网 IPv4 地址（带网卡名，界面用来区分真实 Wi-Fi 和虚拟网卡）。 */
+export interface LanAddressEntry {
+  name: string
+  address: string
+}
+
 /** 电脑当前可被手机访问的局域网 IPv4 地址（去掉回环 / 169.254 自动私有地址）。 */
-export function lanAddresses(
+export function lanAddressEntries(
   interfaces: () => NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces,
-): string[] {
-  const out: string[] = []
-  for (const list of Object.values(interfaces())) {
+): LanAddressEntry[] {
+  const out: LanAddressEntry[] = []
+  const seen = new Set<string>()
+  for (const [name, list] of Object.entries(interfaces())) {
     for (const info of list ?? []) {
       if (info.family !== 'IPv4' || info.internal) continue
       if (info.address.startsWith('169.254.')) continue
-      if (!out.includes(info.address)) out.push(info.address)
+      if (seen.has(info.address)) continue
+      seen.add(info.address)
+      out.push({ name, address: info.address })
     }
   }
-  out.sort()
+  out.sort((a, b) => a.address.localeCompare(b.address))
   return out
+}
+
+export function lanAddresses(
+  interfaces: () => NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces,
+): string[] {
+  return lanAddressEntries(interfaces).map((e) => e.address)
+}
+
+/** 主服务 `/api/lan-sync` 与 Web 界面共享的同步状态。 */
+export interface LanSyncState {
+  enabled: boolean
+  running: boolean
+  port: number | null
+  token: string | null
+  error: string | null
+}
+
+export interface LanSyncUiAddress {
+  name: string
+  url: string
+}
+
+export interface LanSyncUiInfo extends LanSyncState {
+  addresses: LanSyncUiAddress[]
+}
+
+/**
+ * 把进程内的同步状态 + 当前网卡地址拼成 Web 界面显示的内容。
+ * 地址每次现取：电脑换了 Wi-Fi / 重开热点后 DHCP 可能分到新 IP，刷新就能看到最新的。
+ */
+export function lanSyncUiInfo(
+  state: LanSyncState | null,
+  interfaces: () => NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces,
+): LanSyncUiInfo {
+  if (!state?.enabled) {
+    return { enabled: false, running: false, port: null, token: null, error: null, addresses: [] }
+  }
+  const port = state.port
+  const addresses =
+    port === null
+      ? []
+      : lanAddressEntries(interfaces).map((e) => ({ name: e.name, url: `http://${e.address}:${port}` }))
+  return { ...state, addresses }
 }
 
 /** 给命令行 / 启动日志用的配对信息文本。 */

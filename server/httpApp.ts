@@ -7,6 +7,7 @@ import { handleTts, resolveTtsCacheDir } from '../tools/tts-core.mjs'
 import { handleAiApi } from '../tools/ai-core.mjs'
 import { handleStoreApi } from './storeApi.ts'
 import { allowLocalRequest } from './sameOrigin.ts'
+import { lanSyncUiInfo, type LanSyncState } from './lanSync.ts'
 
 const DATA_FILES = new Set([
   'articles.json',
@@ -126,9 +127,18 @@ export interface RequestHandlerOptions {
   fishDir?: string
   startedAt?: number
   dbPath?: string
+  /** 手机同步当前状态（appServer 注入；测试 / dev 可不传 → 界面显示未开启）。 */
+  lanSync?: () => LanSyncState | null
 }
 
-export function createRequestHandler({ distDir, publicDir, fishDir, startedAt = Date.now(), dbPath }: RequestHandlerOptions) {
+export function createRequestHandler({
+  distDir,
+  publicDir,
+  fishDir,
+  startedAt = Date.now(),
+  dbPath,
+  lanSync,
+}: RequestHandlerOptions) {
   return (req: IncomingMessage, res: ServerResponse): void => {
     const url = req.url || '/'
     // split() 恒返回至少一个元素，`[0]` 运行时不会是 undefined；
@@ -139,7 +149,8 @@ export function createRequestHandler({ distDir, publicDir, fishDir, startedAt = 
     const guarded =
       pathname.startsWith('/api/store') ||
       pathname.startsWith('/api/ai/') ||
-      pathname.startsWith('/api/tts')
+      pathname.startsWith('/api/tts') ||
+      pathname === '/api/lan-sync'
     if (guarded && !allowLocalRequest(req)) {
       res.statusCode = 403
       res.setHeader('Content-Type', 'text/plain; charset=utf-8')
@@ -154,6 +165,17 @@ export function createRequestHandler({ distDir, publicDir, fishDir, startedAt = 
         uptime: (Date.now() - startedAt) / 1000,
         time: new Date().toISOString(),
       })
+      return
+    }
+
+    // 手机同步配对信息：只给本机网页看（含配对码；主服务本身只监听 127.0.0.1 + 同源校验）
+    if (pathname === '/api/lan-sync') {
+      if (req.method !== 'GET') {
+        res.setHeader('Allow', 'GET')
+        sendJson(res, 405, { ok: false, error: '只支持 GET' })
+        return
+      }
+      sendJson(res, 200, { ok: true, ...lanSyncUiInfo(lanSync ? lanSync() : null) })
       return
     }
 

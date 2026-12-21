@@ -866,6 +866,11 @@ D 老师的音频是按句子文本现生成的，`sentence` 天然就是块，�
   `XUEBA_LAN_TOKEN` 可覆盖；`XUEBA_LAN_PORT` 改端口；`XUEBA_LAN_SYNC=0` 关闭同步监听。
 - `server/lanInfo.ts`：`npm run lan:info` / `同步信息.cmd` 打印网卡 IPv4 地址 + 端口 + 配对码，
   常驻服务后台静默启动时用户靠它配对（与 appServer 共用 `lanSync.ts` 的解析逻辑）。
+- 网页界面：主服务同源 `GET /api/lan-sync`（仅本机 + `allowLocalRequest` 防跨站，含配对码）把
+  `lanSyncState` + 当前网卡拼成 `{ enabled, running, port, token, error, addresses: [{ name, url }] }`；
+  侧栏 `PhoneSyncInfo.tsx` 折叠区展开时拉取并显示地址 / 网卡名 / 配对码，带刷新按钮。地址每次现取
+  `lanAddressEntries()`，换热点 / Wi-Fi 后 DHCP 换 IP 刷新即可看到最新值。响应在前端先过
+  `core/lanSyncInfo.ts` 的 `parseLanSyncResponse` 守卫（坏地址丢弃）。
 - 同步监听起不来（端口被占等）只打 `[lan-sync]` 日志，**不影响主服务**；`5173` 绑定保持
   `127.0.0.1` 不变。
 - 测试：`server/lanSync.test.ts` 用临时 SQLite + 真实端口起服务，覆盖 401 不泄露内容、200 载荷

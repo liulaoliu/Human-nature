@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { request, type IncomingHttpHeaders } from 'node:http'
 import { createServer } from 'node:http'
 import type { NetworkInterfaceInfo } from 'node:os'
@@ -10,13 +10,16 @@ import {
   DEFAULT_LAN_SYNC_PORT,
   createLanSyncHandler,
   formatLanSyncInfo,
+  lanAddressEntries,
   lanAddresses,
   lanSyncEnabled,
+  lanSyncUiInfo,
   loadOrCreateLanToken,
   resolveLanSyncPort,
   startLanSyncServer,
   type RunningLanSync,
 } from './lanSync.ts'
+import { createRequestHandler } from './httpApp.ts'
 import { openStore, closeAllStores } from './sqliteStore.ts'
 
 interface BackupJson {
@@ -119,6 +122,95 @@ describe('lanSync 配置 / 配对码 / 地址', () => {
     expect(text).toContain('123456')
     expect(text).toContain('防火墙')
     expect(formatLanSyncInfo([], 5180, '123456')).toContain('没检测到局域网 IPv4 地址')
+  })
+
+  it('界面用地址带网卡名，网卡变了再次调用会拿到新地址', () => {
+    const v4 = (address: string, internal = false): NetworkInterfaceInfo => ({
+      address,
+      netmask: '255.255.255.0',
+      family: 'IPv4',
+      mac: '00:00:00:00:00:00',
+      internal,
+      cidr: null,
+    })
+    const wifi = () => ({ 'WLAN 2': [v4('192.168.34.183')], lo: [v4('127.0.0.1', true)] })
+    expect(lanAddressEntries(wifi)).toEqual([{ name: 'WLAN 2', address: '192.168.34.183' }])
+
+    let nic: () => NodeJS.Dict<NetworkInterfaceInfo[]> = wifi
+    const state = { enabled: true, running: true, port: 5180, token: '469595', error: null }
+    const shown = lanSyncUiInfo(state, nic)
+    expect(shown.addresses).toEqual([{ name: 'WLAN 2', url: 'http://192.168.34.183:5180' }])
+    expect(shown.token).toBe('469595')
+
+    // 换到手机热点：DHCP 分了新地址，同一次服务进程里刷新即可看到。
+    nic = () => ({ 'WLAN 2': [v4('192.168.43.77')] })
+    expect(lanSyncUiInfo(state, nic).addresses).toEqual([
+      { name: 'WLAN 2', url: 'http://192.168.43.77:5180' },
+    ])
+
+    expect(lanSyncUiInfo(null, wifi)).toEqual({
+      enabled: false,
+      running: false,
+      port: null,
+      token: null,
+      error: null,
+      addresses: [],
+    })
+  })
+})
+
+describe('主服务 /api/lan-sync 配对信息接口', () => {
+  it('返回同步状态与地址；拒绝跨站与 POST；未配置时 enabled=false', async () => {
+    const root = tmpDataDir()
+    const dist = join(root, 'dist')
+    const pub = join(root, 'public')
+    mkdirSync(dist)
+    mkdirSync(pub)
+    const state = { enabled: true, running: true, port: 5180, token: '469595', error: null }
+    const server = createServer(
+      createRequestHandler({ distDir: dist, publicDir: pub, lanSync: () => state }),
+    )
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const addr = server.address()
+    if (addr === null || typeof addr === 'string') throw new Error('没有端口')
+    const base = `http://127.0.0.1:${addr.port}`
+    try {
+      const res = await fetch(`${base}/api/lan-sync`)
+      expect(res.status).toBe(200)
+      const json = (await res.json()) as {
+        ok: boolean
+        enabled: boolean
+        running: boolean
+        token: string
+        addresses: { name: string; url: string }[]
+      }
+      expect(json).toMatchObject({ ok: true, enabled: true, running: true, token: '469595' })
+      for (const a of json.addresses) expect(a.url).toContain(':5180')
+
+      const cross = await fetch(`${base}/api/lan-sync`, {
+        headers: { 'Sec-Fetch-Site': 'cross-site' },
+      })
+      expect(cross.status).toBe(403)
+
+      const post = await fetch(`${base}/api/lan-sync`, { method: 'POST' })
+      expect(post.status).toBe(405)
+
+      const off = createServer(createRequestHandler({ distDir: dist, publicDir: pub }))
+      await new Promise<void>((resolve) => off.listen(0, '127.0.0.1', () => resolve()))
+      const offAddr = off.address()
+      if (offAddr === null || typeof offAddr === 'string') throw new Error('没有端口')
+      try {
+        const offJson = (await (
+          await fetch(`http://127.0.0.1:${offAddr.port}/api/lan-sync`)
+        ).json()) as { enabled: boolean; addresses: unknown[] }
+        expect(offJson.enabled).toBe(false)
+        expect(offJson.addresses).toEqual([])
+      } finally {
+        await new Promise((resolve) => off.close(() => resolve(undefined)))
+      }
+    } finally {
+      await new Promise((resolve) => server.close(() => resolve(undefined)))
+    }
   })
 })
 
