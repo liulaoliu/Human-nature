@@ -4,6 +4,15 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { createRequestHandler, loadPort } from './httpApp.ts'
 import { warmKokoro } from '../tools/tts-local.mjs'
+import {
+  formatLanSyncInfo,
+  lanAddresses,
+  lanDataDir,
+  lanSyncEnabled,
+  loadOrCreateLanToken,
+  resolveLanSyncPort,
+  startLanSyncServer,
+} from './lanSync.ts'
 
 // 版本守卫：Node 原生 type stripping 需要 >= 23.6（BACKEND-TS-MIGRATION §2）。
 // 低于这个版本时 `node server/appServer.ts` 会静默当 JS 解析、语法报错难排查，
@@ -58,6 +67,22 @@ server.listen(port, '127.0.0.1', () => {
   console.log(`D老师帮你办 服务已启动： http://localhost:${port}/`)
   console.log(`  精读页： http://localhost:${port}/reader`)
   console.log(`  数据：   ${process.env.XUEBA_DB || join(root, 'data', 'xueba.db')}`)
+  // 手机同步：同一个进程另起一个端口，只暴露带配对码的只读备份接口。
+  // 主服务的 5173 仍只监听 127.0.0.1；同步端口起不来不影响主服务。
+  if (lanSyncEnabled()) {
+    const dbPath = process.env.XUEBA_DB || join(root, 'data', 'xueba.db')
+    const syncPort = resolveLanSyncPort()
+    const token = loadOrCreateLanToken(lanDataDir(dbPath))
+    void startLanSyncServer({ dbPath, token, port: syncPort })
+      .then((running) => {
+        console.log(formatLanSyncInfo(lanAddresses(), running.port, running.token))
+      })
+      .catch((e: unknown) => {
+        console.error(
+          `[lan-sync] 手机同步端口 ${syncPort} 没起来（不影响本机）：${e instanceof Error ? e.message : String(e)}`,
+        )
+      })
+  }
   // 启动后在后台预热 Kokoro（模型加载 + DirectML 内核编译），第一次点朗读不用干等；
   // 预热失败不影响服务（KOKORO_WARMUP=0 可关闭）。
   if (process.env.KOKORO_WARMUP !== '0') void warmKokoro()
