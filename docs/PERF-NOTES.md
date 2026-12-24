@@ -603,6 +603,12 @@ CREATE INDEX IF NOT EXISTS idx_lang_points_article_sentence ON lang_points(
   都是整棵子树的成本；秒表用外部 store + 叶子订阅，而不是把整个页面跟着秒针走。
 - 口径未变：换卡单卡归零、换轮两只表清零、暂停（卡内编辑）两只表都停、每 15s 落盘、
   暂停/退出补余数——`useStudyTimers.test.tsx` 与 `studyTimerStore.test.ts` 钉住。
+- **CDP 实测（Chrome 159 headless，9223 端口，`/reader/p/study`，同机同 profile）**：
+  静止 5 秒（不输入，就在卡片上）时旧构建 `TaskDuration` 150.7ms / `ScriptDuration` 100ms
+  → 新构建 54.3ms / 9.7ms，`RecalcStyleCount` 1 → 0。
+  连打 60 个键（50ms 间隔，跨 >3 个秒表 tick）时 `ScriptDuration` 134.6ms → 43.1ms，
+  按键到两帧延迟 p95 37.2ms → 36.1ms、max 47.2ms → 38.6ms，长任务均 0。
+  → 秒表不再驱动整页重渲染；按键延迟的大头不在秒表，而在输入本身（见 #13）。
 
 ---
 
