@@ -84,7 +84,6 @@ export function useStudyQuizListen({
   const {
     queue: studyQueue,
     pool: studyPool,
-    unflushedSeconds: studyUnflushed,
     start: startStudy,
     close: closeStudy,
   } = studyApi
@@ -165,7 +164,6 @@ export function useStudyQuizListen({
     studyApi,
     studyQueue,
     studyPool,
-    studyUnflushed,
     startStudy,
     closeStudy,
     quizApi,

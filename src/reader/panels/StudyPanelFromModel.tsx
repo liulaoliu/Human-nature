@@ -1,13 +1,15 @@
+import { useSyncExternalStore } from 'react'
 import type { VocabItem } from '../../types/document'
 import type { useStudySession } from '../hooks/useStudySession'
+import type { StudyTimerSnapshot } from '../studyTimerStore'
 import StudyPanel from './StudyPanel'
 import type { StudyPanelModel } from './studyPanelModel'
 
 export interface StudyPanelFromModelProps {
   study: {
     api: ReturnType<typeof useStudySession>
-    /** 本会话累计时长 = 已落盘 + 未落盘。 */
-    grandSeconds: number
+    /** 已落盘的累计时长（未落盘部分由计时 store 实时叠加）。 */
+    baseGrandSeconds: number
     newLimit: number
     newToday: number
     onNewLimitChange: (n: number) => void
@@ -22,8 +24,14 @@ export interface StudyPanelFromModelProps {
  *
  * 这样 `StudyPanel` 不用认识 `useStudySession` 的 80 个字段，
  * `SessionHost` 也不再铺 80 行 props。规则仍留在 hook，这里只做映射。
+ *
+ * `timers` 是每秒跳动的计时快照：**由组件订阅**（`useSyncExternalStore`），
+ * 翻译层本体仍是纯函数，只有真正显示秒数的面板会因秒表重渲染。
  */
-export function toStudyPanelModel({ study, items, speak, onExam }: StudyPanelFromModelProps): StudyPanelModel {
+export function toStudyPanelModel(
+  { study, items, speak, onExam }: StudyPanelFromModelProps,
+  timers: StudyTimerSnapshot,
+): StudyPanelModel {
   const api = study.api
   return {
     round: {
@@ -40,9 +48,9 @@ export function toStudyPanelModel({ study, items, speak, onExam }: StudyPanelFro
       deck: api.deck,
       scope: api.scope,
       counts: api.counts,
-      cardSeconds: api.cardSeconds,
-      liveSeconds: api.liveSeconds,
-      grandSeconds: study.grandSeconds,
+      cardSeconds: timers.cardSeconds,
+      liveSeconds: timers.liveSeconds,
+      grandSeconds: study.baseGrandSeconds + timers.unflushedSeconds,
       forgotCount: api.forgotCount,
       canRetryForgot: api.canRetryForgot,
     },
@@ -120,6 +128,12 @@ export function toStudyPanelModel({ study, items, speak, onExam }: StudyPanelFro
   }
 }
 
+/**
+ * 计时 store 的订阅：秒表只重渲染这个组件（面板），不重渲染阅读页。
+ * store 存在 ref 里、`subscribe/getSnapshot` 引用恒定，直接传给 `useSyncExternalStore`。
+ */
 export default function StudyPanelFromModel(props: StudyPanelFromModelProps) {
-  return <StudyPanel model={toStudyPanelModel(props)} />
+  const timersStore = props.study.api.timers
+  const timers = useSyncExternalStore(timersStore.subscribe, timersStore.getSnapshot)
+  return <StudyPanel model={toStudyPanelModel(props, timers)} />
 }

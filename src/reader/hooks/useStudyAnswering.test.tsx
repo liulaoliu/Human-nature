@@ -6,6 +6,7 @@ import type { StudyMode } from '../../core/vocab'
 import { vocabItem } from '../../core/testFixtures'
 import { useStudyCardUi } from './useStudyCardUi'
 import { useStudyAnswering } from './useStudyAnswering'
+import { createStudyTimerStore } from '../studyTimerStore'
 
 /**
  * 答题判定的边界：只写库不推进、复习推进走组末路径、重学卡评分押后到锤炼通过。
@@ -37,6 +38,12 @@ function useHarness({
   const ui = useStudyCardUi()
   const grading = useRef({ recordGrade: vi.fn() }).current
   const advanceFrom = useRef(vi.fn()).current
+  const timers = useRef(createStudyTimerStore()).current
+  // 秒数由 store 驱动：调用方按需 advance 后看「超时」这一位是否翻转
+  if (cardSeconds > 0 && timers.getSnapshot().cardSeconds < cardSeconds) {
+    timers.resetRound()
+    for (let i = 0; i < cardSeconds; i++) timers.tick()
+  }
   const answer = useStudyAnswering({
     mode,
     queue: list,
@@ -49,7 +56,7 @@ function useHarness({
     spelling: false,
     meaningGate: false,
     drillAfter,
-    cardSeconds,
+    timers,
     ui,
     setEditOpen: noop,
     setDelArmed: noop,
@@ -57,7 +64,7 @@ function useHarness({
     advanceFrom,
     grading,
   })
-  return { answer, ui, index, grading, advanceFrom }
+  return { answer, ui, index, grading, advanceFrom, timers }
 }
 
 describe('useStudyAnswering：评分推进', () => {

@@ -129,7 +129,7 @@ export interface ReaderScreenProps {
   ttsState: SessionP['ttsState']
 
   // ---- 学习配额 / 生词本视图 ----
-  studyGrandSeconds: number
+  studyBaseSeconds: number
   articleQuizCount: number
   statsOpen: boolean
   setStatsOpen: (updater: boolean | ((prev: boolean) => boolean)) => void

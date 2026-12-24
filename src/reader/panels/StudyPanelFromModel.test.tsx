@@ -20,8 +20,6 @@ function api(over: Record<string, unknown> = {}): ReturnType<typeof useStudySess
     deck: 'collocation',
     scope: 'lapses',
     counts: { know: 1, fuzzy: 2, forgot: 3 },
-    cardSeconds: 11,
-    liveSeconds: 62,
     forgotCount: 3,
     canRetryForgot: false,
     spelling: true,
@@ -89,7 +87,7 @@ function props(over: Record<string, unknown> = {}): StudyPanelFromModelProps {
   return {
     study: {
       api: api(over.api as Record<string, unknown> | undefined),
-      grandSeconds: 100,
+      baseGrandSeconds: 100,
       newLimit: 20,
       newToday: 1,
       onNewLimitChange: vi.fn(),
@@ -100,9 +98,11 @@ function props(over: Record<string, unknown> = {}): StudyPanelFromModelProps {
   }
 }
 
+const timers = { cardSeconds: 11, liveSeconds: 62, unflushedSeconds: 7 }
+
 describe('StudyPanelFromModel：唯一翻译层', () => {
   it('把会话字段按 round / settings / cardUi / modes / edit 分组', () => {
-    const model = toStudyPanelModel(props())
+    const model = toStudyPanelModel(props(), timers)
 
     expect(model.round.card).toBe(card)
     expect(model.round.items).toEqual([card])
@@ -112,7 +112,10 @@ describe('StudyPanelFromModel：唯一翻译层', () => {
     expect(model.round.relearnRemaining).toBe(2)
     expect(model.round.index).toBe(3)
     expect(model.round.mode).toBe('review')
-    expect(model.round.grandSeconds).toBe(100)
+    // 秒数来自计时 store 快照；累计 = 已落盘 + 未落盘
+    expect(model.round.cardSeconds).toBe(11)
+    expect(model.round.liveSeconds).toBe(62)
+    expect(model.round.grandSeconds).toBe(107)
 
     expect(model.settings.spelling).toBe(true)
     expect(model.settings.groupSize).toBe(10)
@@ -131,12 +134,15 @@ describe('StudyPanelFromModel：唯一翻译层', () => {
     const onExam = vi.fn()
     const onNewLimitChange = vi.fn()
     const speak = vi.fn()
-    const model = toStudyPanelModel({
-      study: { api: base, grandSeconds: 0, newLimit: 10, newToday: 0, onNewLimitChange },
-      items: [card],
-      speak,
-      onExam,
-    })
+    const model = toStudyPanelModel(
+      {
+        study: { api: base, baseGrandSeconds: 0, newLimit: 10, newToday: 0, onNewLimitChange },
+        items: [card],
+        speak,
+        onExam,
+      },
+      { cardSeconds: 0, liveSeconds: 0, unflushedSeconds: 0 },
+    )
 
     expect(model.actions.onClose).toBe(base.close)
     expect(model.actions.onSpellingChange).toBe(base.changeSpelling)

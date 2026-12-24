@@ -250,7 +250,7 @@ describe('useStudySession：超时秒数不泄漏到下一张新卡', () => {
     })
     expect(api!.card?.id).toBe('r2')
     // ← 回归点：新卡刚进来，秒数必须已归零，不能被上一张的 3 秒误判超时
-    expect(api!.cardSeconds).toBe(0)
+    expect(api!.timers.getSnapshot().cardSeconds).toBe(0)
     expect(api!.drillOn).toBe(false)
     unmount()
   })

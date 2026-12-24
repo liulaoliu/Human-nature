@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useEffect, useRef, useSyncExternalStore, type Dispatch, type SetStateAction } from 'react'
 import {
   drillReason as getDrillReason,
   type DrillReason,
@@ -7,6 +7,7 @@ import {
 } from '../../core/vocab'
 import type { VocabItem } from '../../types/document'
 import type { StudyCardUi } from './useStudyCardUi'
+import type { StudyTimerStore } from '../studyTimerStore'
 import type { useStudyGrading } from './useStudyGrading'
 import { useStudyLearnStep } from './useStudyLearnStep'
 import { useStudyReviewStep } from './useStudyReviewStep'
@@ -35,7 +36,8 @@ export interface UseStudyAnsweringParams {
   spelling: boolean
   meaningGate: boolean
   drillAfter: number
-  cardSeconds: number
+  /** 两只计时表（外部 store）：只在「是否超时」这一位翻转时重渲染本 hook 的调用方。 */
+  timers: StudyTimerStore
   /** 卡面开关：押后的评分 / 已检查 / 翻面 / 统一重置。 */
   ui: StudyCardUi
   setEditOpen: Dispatch<SetStateAction<boolean>>
@@ -57,7 +59,7 @@ export function useStudyAnswering({
   spelling,
   meaningGate,
   drillAfter,
-  cardSeconds,
+  timers,
   ui,
   setEditOpen,
   setDelArmed,
@@ -146,8 +148,14 @@ export function useStudyAnswering({
     showCard: () => setRevealed(true),
   })
 
-  /** 卡停超时；「该不该真锤炼」还要看是不是已经判完停着，见 `drillReason`。 */
-  const drillTimedOut = drillAfter > 0 && cardSeconds >= drillAfter && !drillCleared
+  /**
+   * 卡停超时；「该不该真锤炼」还要看是不是已经判完停着，见 `drillReason`。
+   * 秒数走外部 store：只有「超时」这个布尔值翻转时才重渲染，不是每秒一次。
+   */
+  const rawTimedOut = useSyncExternalStore(timers.subscribe, () =>
+    drillAfter > 0 && timers.getSnapshot().cardSeconds >= drillAfter,
+  )
+  const drillTimedOut = rawTimedOut && !drillCleared
 
   /** 复习模式三键：认识先摊卡停留再推进；模糊先摊卡不写库；释义门禁 / 锤炼进行中不抢。 */
   const reviewStep = useStudyReviewStep({

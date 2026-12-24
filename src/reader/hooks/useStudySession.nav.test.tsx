@@ -164,22 +164,22 @@ describe('useStudySession：卡内编辑暂停计时', () => {
     act(() => {
       vi.advanceTimersByTime(3000)
     })
-    expect(api!.cardSeconds).toBe(3)
+    expect(api!.timers.getSnapshot().cardSeconds).toBe(3)
 
     act(() => api!.openEdit())
     expect(api!.editOpen).toBe(true)
     act(() => {
       vi.advanceTimersByTime(10000)
     })
-    expect(api!.cardSeconds).toBe(3)
-    expect(api!.liveSeconds).toBe(3)
+    expect(api!.timers.getSnapshot().cardSeconds).toBe(3)
+    expect(api!.timers.getSnapshot().liveSeconds).toBe(3)
 
     act(() => api!.setEditOpen(false))
     act(() => {
       vi.advanceTimersByTime(2000)
     })
-    expect(api!.cardSeconds).toBe(5)
-    expect(api!.liveSeconds).toBe(5)
+    expect(api!.timers.getSnapshot().cardSeconds).toBe(5)
+    expect(api!.timers.getSnapshot().liveSeconds).toBe(5)
     unmount()
   })
 })

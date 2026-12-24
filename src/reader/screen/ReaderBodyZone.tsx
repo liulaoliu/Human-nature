@@ -28,7 +28,7 @@ export default function ReaderBodyZone(props: ReaderScreenProps & { panelScrollK
     library,
     flash,
     ttsState,
-    studyGrandSeconds,
+    studyBaseSeconds,
     articleQuizCount,
     articleIdentity,
     articleTitle,
@@ -214,7 +214,7 @@ export default function ReaderBodyZone(props: ReaderScreenProps & { panelScrollK
             resetSpeech={resetSpeech}
             ttsState={ttsState}
             playDictItem={playDictItem}
-            study={{ api: studyApi, grandSeconds: studyGrandSeconds, newLimit, newToday, onNewLimitChange: setNewLimit }}
+            study={{ api: studyApi, baseGrandSeconds: studyBaseSeconds, newLimit, newToday, onNewLimitChange: setNewLimit }}
             quiz={quizApi}
             quizArticleAvailable={articleQuizCount}
             quick={quickApi}

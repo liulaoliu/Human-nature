@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { VocabItem } from '../../types/document'
 import {
   canQuizMeaning,
@@ -79,8 +79,11 @@ export function useStudyLearnStep(params: UseStudyLearnStepParams): StudyLearnSt
    * 只有**新词**走这一关：`isFresh`（从没排期过）。
    * 重学中的词、加练重排回来的词各有自己的路（锤炼 / 复习门禁），不在这里抢。
    */
-  const canLearnQuiz =
-    mode === 'learn' && !!card && isFresh(card) && !isRelearning(card) && canQuizMeaning(card, items)
+  const canLearnQuiz = useMemo(
+    () =>
+      mode === 'learn' && !!card && isFresh(card) && !isRelearning(card) && canQuizMeaning(card, items),
+    [mode, card, items],
+  )
   const learnPhase = active && !!card && canLearnQuiz && !learnGraded
 
   const enterCard = useCallback(() => {

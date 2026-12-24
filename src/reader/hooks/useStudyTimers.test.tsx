@@ -26,16 +26,16 @@ describe('useStudyTimers：计时与落盘', () => {
     act(() => {
       vi.advanceTimersByTime(3000)
     })
-    expect(result.current.liveSeconds).toBe(3)
-    expect(result.current.cardSeconds).toBe(3)
+    expect(result.current.timers.getSnapshot().liveSeconds).toBe(3)
+    expect(result.current.timers.getSnapshot().cardSeconds).toBe(3)
 
     rerender({ ...opts, index: 1 })
-    expect(result.current.cardSeconds).toBe(0)
+    expect(result.current.timers.getSnapshot().cardSeconds).toBe(0)
     act(() => {
       vi.advanceTimersByTime(1000)
     })
-    expect(result.current.cardSeconds).toBe(1)
-    expect(result.current.liveSeconds).toBe(4)
+    expect(result.current.timers.getSnapshot().cardSeconds).toBe(1)
+    expect(result.current.timers.getSnapshot().liveSeconds).toBe(4)
   })
 
   it('每 15 秒落盘一次，退出时补记余数', () => {
@@ -60,8 +60,8 @@ describe('useStudyTimers：计时与落盘', () => {
     act(() => {
       vi.advanceTimersByTime(5000)
     })
-    expect(result.current.liveSeconds).toBe(0)
-    expect(result.current.cardSeconds).toBe(0)
+    expect(result.current.timers.getSnapshot().liveSeconds).toBe(0)
+    expect(result.current.timers.getSnapshot().cardSeconds).toBe(0)
     unmount()
     expect(addStudyTime).not.toHaveBeenCalled()
   })
@@ -75,21 +75,21 @@ describe('useStudyTimers：计时与落盘', () => {
     act(() => {
       vi.advanceTimersByTime(3000)
     })
-    expect(result.current.cardSeconds).toBe(3)
+    expect(result.current.timers.getSnapshot().cardSeconds).toBe(3)
 
     rerender({ ...opts, paused: true })
     act(() => {
       vi.advanceTimersByTime(10000)
     })
-    expect(result.current.cardSeconds).toBe(3)
-    expect(result.current.liveSeconds).toBe(3)
+    expect(result.current.timers.getSnapshot().cardSeconds).toBe(3)
+    expect(result.current.timers.getSnapshot().liveSeconds).toBe(3)
 
     rerender({ ...opts, paused: false })
     act(() => {
       vi.advanceTimersByTime(2000)
     })
-    expect(result.current.cardSeconds).toBe(5)
-    expect(result.current.liveSeconds).toBe(5)
+    expect(result.current.timers.getSnapshot().cardSeconds).toBe(5)
+    expect(result.current.timers.getSnapshot().liveSeconds).toBe(5)
   })
 
   it('暂停时把未落盘的秒数补记（编辑的时间不计入学习时长）', () => {
