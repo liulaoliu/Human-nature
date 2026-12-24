@@ -1051,3 +1051,20 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     `http.Response.bytes(utf8.encode(body), 200)`（或显式 `headers: {'content-type': ...; charset=utf-8'}`），
     别拿 `Response(String)` 赌字符集。
 
+91. **不要以为 CDP 需要「安装」，也不要以为「没监听 = 没有浏览器」**（2026-12-25）。
+    本机 Chrome/Edge 一直装着；CDP 不是一个包，只是 Chrome 的一个调试端口。起法：
+    `chrome.exe --remote-debugging-port=9223 --user-data-dir=<临时profile> --headless=new --no-first-run
+    --disable-gpu`，然后 `http://127.0.0.1:9223/json/list` 找 `type: 'page'` 的 target，
+    用它的 `webSocketDebuggerUrl` 走 CDP（Node 原生 WebSocket 即可，无需 npm 包）。
+    `GET http://127.0.0.1:9223/json/version` 能连上就说明端口活着。
+    探针套路：先 `Page.navigate` 到 5173（生产服务读 `dist/`，**每次改完代码必须重新 `npm run build`**，
+    否则测的还是旧包），再 `Runtime.evaluate` 注入 `PerformanceObserver({entryTypes:['longtask']})`
+    + rAF 帧间隔记录，用 `Performance.getMetrics` 前后相减取 `TaskDuration` / `ScriptDuration` /
+    `LayoutDuration` / `RecalcStyleCount`。
+    **对比前后必须同机同 profile 各跑一遍**，且先重启/刷新页面避免旧 bundle 缓存
+    （dist 的 content hash 变了就自然换文件）。实测口径参考 `docs/PERF-NOTES.md` §26：
+    静止 5s 的 `ScriptDuration` 比输入瞬间更能暴露「根级 setState 每秒重画整页」这类问题
+    ——它不打字也在烧 CPU，是这类回归唯一稳定的量化指标。
+    另：`--headless=new` 的 Chrome 在有真实窗口时也可用，不会顶掉你的桌面浏览器；
+    用完记得关掉，别常驻占资源。
+
