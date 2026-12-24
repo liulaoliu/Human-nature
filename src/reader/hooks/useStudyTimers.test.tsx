@@ -120,4 +120,25 @@ describe('useStudyTimers：计时与落盘', () => {
     expect(addStudyTime).toHaveBeenCalledTimes(3)
     expect(addStudyTime).toHaveBeenLastCalledWith(2, 0)
   })
+
+  it('秒表走时不再触发调用方重渲染（回归：每秒重画整棵阅读页）', () => {
+    vi.useFakeTimers()
+    let renders = 0
+    const { result } = renderHook(
+      (p: UseStudyTimersOptions) => {
+        renders += 1
+        return useStudyTimers(p)
+      },
+      { initialProps: options() },
+    )
+    expect(renders).toBe(1)
+
+    act(() => {
+      vi.advanceTimersByTime(5000)
+    })
+    // 秒数在外部 store 里走：hook 本身一次都不重渲染
+    expect(renders).toBe(1)
+    expect(result.current.timers.getSnapshot().liveSeconds).toBe(5)
+    expect(result.current.timers.getSnapshot().cardSeconds).toBe(5)
+  })
 })
