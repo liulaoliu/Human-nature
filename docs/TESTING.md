@@ -1083,3 +1083,10 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     `format: 'vocab-blob-v1'`（读取兼容旧裸 Blob/对象，未知格式显式报错），回滚旧前端前
     先看 `docs/STORAGE.md` 的镜像回滚说明。
 
+94. **外部 JSON 先过结构守卫，别直接 `JSON.parse(...) as VocabLibrary`**（2026-12-25）。
+    本机镜像顶层可能是 `[]` / `null` / 缺 `items`（或坏条目混在里面），`migrateLibrary`
+    会把非对象静默变成空库，等用户保存就真把词库清空。现在 `guardVocabLibrary` 对致命
+    形状抛 `VocabLibraryFormatError`、坏条目过滤并让加载提示；`HybridVocabRepo` 在线时
+    退回服务端版本并提示“本机词库镜像读取失败/损坏”。测试要断言顶层坏形状抛错、坏条目计数、
+    合法老数据引用不变。
+

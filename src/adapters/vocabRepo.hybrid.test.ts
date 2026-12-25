@@ -366,6 +366,19 @@ describe('HybridVocabRepo：生产本机镜像路径（saveSerialized）', () =>
     expect(repo.takeNotice()?.needsSave).toBe(true)
   })
 
+  it('本地镜像损坏时退回服务端并提示原因（R-7）', async () => {
+    const local = new MirrorFake()
+    local.dirty = true
+    local.load = async () => {
+      throw new Error('顶层不是对象')
+    }
+    storeRequest.mockResolvedValueOnce({ value: lib(2), updatedAt: 'srv-1' })
+    const repo = new HybridVocabRepo(local)
+    const got = await repo.load()
+    expect(got.items).toHaveLength(2)
+    expect(repo.takeNotice()?.message).toContain('本机词库镜像读取失败')
+  })
+
   it('旧的成功镜像回调不能清掉并发离线保存的脏标记（R-6）', async () => {
     let releaseWrite!: () => void
     const writeGate = new Promise<void>((resolve) => {

@@ -2,6 +2,7 @@ import type { VocabRepoPort, VocabSnapshot } from '../core/ports'
 import type { VocabLibrary } from '../types/document'
 import { createLibrary } from '../core/vocab'
 import { compactSentenceTexts, hydrateSentenceTexts } from '../core/vocab/sentenceTexts'
+import { guardVocabLibrary } from '../core/libraryValidate'
 import { mergeLibrariesForSync, sameLibrary } from '../core/vocab/tombstones'
 import { StoreConflictError, storeHealth, storeRequest } from './storeApi'
 import { HybridMode } from './hybridMode'
@@ -81,13 +82,12 @@ function storedSnapshotCount(value: unknown): number {
   return Array.isArray(o.items) ? o.items.length : 0
 }
 
-async function parseStoredLibrary(value: unknown): Promise<VocabLibrary> {
+async function parseStoredLibrary(value: unknown): Promise<{ library: VocabLibrary; warnings: string[] }> {
   const inner = unwrapMirrorValue(value)
-  if (isBlobValue(inner)) {
-    const parsed = JSON.parse(await inner.text()) as VocabLibrary
-    return hydrateSentenceTexts(parsed)
-  }
-  return hydrateSentenceTexts(inner as VocabLibrary)
+  let parsed: unknown = inner
+  if (isBlobValue(inner)) parsed = JSON.parse(await inner.text())
+  const guarded = guardVocabLibrary(parsed)
+  return { library: hydrateSentenceTexts(guarded.library), warnings: guarded.warnings }
 }
 
 /**
@@ -99,6 +99,7 @@ async function parseStoredLibrary(value: unknown): Promise<VocabLibrary> {
  */
 export class IdbVocabRepo implements VocabRepoPort {
   private db: Promise<IDBDatabase> | null = null
+  private pendingNotice: { message: string } | null = null
 
   constructor(
     private readonly dbName: string = DB_NAME,
@@ -107,6 +108,12 @@ export class IdbVocabRepo implements VocabRepoPort {
 
   private now(): Date {
     return this.clock()
+  }
+
+  takeNotice(): { message: string; needsSave?: boolean } | null {
+    const n = this.pendingNotice
+    this.pendingNotice = null
+    return n
   }
 
   private open(): Promise<IDBDatabase> {
@@ -171,7 +178,14 @@ export class IdbVocabRepo implements VocabRepoPort {
   async load(): Promise<VocabLibrary> {
     const value = await this.run<unknown>(STORE, 'readonly', (s) => s.get(KEY))
     if (value === undefined) return hydrateSentenceTexts(createLibrary())
-    return parseStoredLibrary(value)
+    const parsed = await parseStoredLibrary(value)
+    if (parsed.warnings.length) {
+      const sample = parsed.warnings.slice(0, 2).join('；')
+      this.pendingNotice = {
+        message: `本机词库镜像有 ${parsed.warnings.length} 处损坏已忽略（${sample}）`,
+      }
+    }
+    return parsed.library
   }
 
   async markDirty(): Promise<void> {
@@ -274,7 +288,7 @@ export class IdbVocabRepo implements VocabRepoPort {
     try {
       const stored = (await this.run<unknown>(SNAP_STORE, 'readonly', (s) => s.get(at))) ?? null
       if (!stored) return null
-      return await parseStoredLibrary(unwrapSnapshot(stored))
+      return (await parseStoredLibrary(unwrapSnapshot(stored))).library
     } catch {
       return null
     }
@@ -453,6 +467,19 @@ export class HybridVocabRepo implements VocabRepoPort {
     return n
   }
 
+  private absorbLocalNotice(): void {
+    const n = this.local.takeNotice?.()
+    if (!n) return
+    if (!this.notice) this.notice = n
+    else {
+      this.notice = {
+        ...this.notice,
+        message: `${this.notice.message}；${n.message}`,
+        needsSave: Boolean(this.notice.needsSave || n.needsSave),
+      }
+    }
+  }
+
   private useSqlite(): Promise<boolean> {
     return this.hybrid.useSqlite()
   }
@@ -523,11 +550,13 @@ export class HybridVocabRepo implements VocabRepoPort {
                   } catch {
                     // 清标记失败不影响使用
                   }
+                  this.absorbLocalNotice()
                   return server
                 }
                 this.notice = sameLibrary(merged, local)
                   ? { message: '本机有未同步的词库改动，正在尝试同步到服务端', needsSave: true }
                   : { message: '已合并本机与服务端的词库改动，正在写回服务端', needsSave: true }
+                this.absorbLocalNotice()
                 return merged
               }
             } else {
@@ -536,16 +565,20 @@ export class HybridVocabRepo implements VocabRepoPort {
               const serverAt = r.updatedAt ? Date.parse(r.updatedAt) : 0
               if (localAt > serverAt) {
                 this.notice = { message: '本机镜像比服务端新，已优先使用本机；如另一台设备也改过，请先导出备份' }
+                this.absorbLocalNotice()
                 return local
               }
+              this.absorbLocalNotice()
             }
           } catch {
-            // 本地镜像读失败：退回服务端版本
+            // 本地镜像读失败：退回服务端版本，并让用户知道为什么本机改动没生效
+            if (!this.notice) this.notice = { message: '本机词库镜像读取失败，已改用服务端版本' }
           }
           return hydrateSentenceTexts(r.value)
         }
         // 服务端还是空库：把浏览器里的旧词库迁上去（首次升级走这里）。
         const local = await this.local.load()
+        this.absorbLocalNotice()
         if (local.items.length > 0) {
           const migrated = await storeRequest<{
             migrated: boolean
@@ -567,7 +600,9 @@ export class HybridVocabRepo implements VocabRepoPort {
         this.hybrid.fail()
       }
     }
-    return this.local.load()
+    const local = await this.local.load()
+    this.absorbLocalNotice()
+    return local
   }
 
   /**

@@ -206,6 +206,24 @@ describe('IdbVocabRepo：快照库', () => {
     await expect(repo.load()).rejects.toThrow(/不支持的本机词库镜像格式/)
   })
 
+  it('镜像坏条目被过滤并提示，顶层坏形状直接失败（R-7）', async () => {
+    const name = dbName()
+    const repo = new IdbVocabRepo(name)
+    await repo.isDirty()
+    const good = vocabItem({ id: 'w1', word: 'w1', lemma: 'w1' })
+    const rawBad = new Blob(
+      [JSON.stringify({ schemaVersion: 1, items: [good, null, { id: 'no-text' }] })],
+      { type: 'application/json' },
+    )
+    await putRaw(name, rawBad)
+    const loaded = await repo.load()
+    expect(loaded.items.map((it) => it.id)).toEqual(['w1'])
+    expect(repo.takeNotice()?.message).toMatch(/2 处损坏/)
+
+    await putRaw(name, new Blob([JSON.stringify([])], { type: 'application/json' }))
+    await expect(repo.load()).rejects.toThrow(/顶层不是对象/)
+  })
+
   it('自动保存快照按 10 分钟节流：首版必留，间隔内不双写', async () => {
     let nowMs = Date.parse('2026-10-24T00:00:00.000Z')
     const repo = new IdbVocabRepo(dbName(), () => new Date(nowMs))

@@ -86,3 +86,147 @@ export function validateLibrary(library: unknown): LibraryIssue[] {
 export function libraryErrors(library: unknown): LibraryIssue[] {
   return validateLibrary(library).filter((i) => i.level === 'error')
 }
+
+/** 本机镜像 / 外部 JSON 顶层形状不对（不是“空库”，必须显式失败）。 */
+export class VocabLibraryFormatError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'VocabLibraryFormatError'
+  }
+}
+
+export interface GuardedVocabLibrary {
+  library: VocabLibrary
+  droppedItems: number
+  droppedArticleEntries: number
+  warnings: string[]
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v)
+}
+
+/**
+ * 读外部/本机镜像时的运行时结构守卫（R-7）。
+ *
+ * 顶层坏掉直接抛 `VocabLibraryFormatError`，让上层退回服务端/备份而不是把坏 JSON 当词库；
+ * 数组里的坏条目丢掉并计数，界面可提示。合法的老数据仍交给 `migrateLibrary` 去修字段，
+ * 这里不替它判死刑。
+ */
+export function guardVocabLibrary(value: unknown): GuardedVocabLibrary {
+  if (!isPlainObject(value)) throw new VocabLibraryFormatError('词库顶层不是对象')
+  if (!Array.isArray(value.items)) throw new VocabLibraryFormatError('词库缺少 items 数组')
+
+  let modified = false
+  const warnings: string[] = []
+  let droppedItems = 0
+  const items: unknown[] = []
+  value.items.forEach((it, idx) => {
+    if (!isPlainObject(it)) {
+      droppedItems += 1
+      warnings.push(`items[${idx}] 不是对象`)
+      return
+    }
+    const word = typeof it.word === 'string' ? it.word.trim() : ''
+    const lemma = typeof it.lemma === 'string' ? it.lemma.trim() : ''
+    if (!word && !lemma) {
+      droppedItems += 1
+      warnings.push(`items[${idx}] 缺少 word/lemma`)
+      return
+    }
+    items.push(it)
+  })
+  if (droppedItems > 0) modified = true
+
+  let droppedArticleEntries = 0
+  let articleEntries: unknown[] | undefined
+  if (value.articleEntries !== undefined) {
+    if (!Array.isArray(value.articleEntries)) {
+      modified = true
+      warnings.push('articleEntries 不是数组，已忽略')
+    } else {
+      const kept: unknown[] = []
+      value.articleEntries.forEach((e, idx) => {
+        if (
+          !isPlainObject(e) ||
+          typeof e.articleId !== 'string' ||
+          !e.articleId.trim() ||
+          typeof e.lemma !== 'string' ||
+          !e.lemma.trim()
+        ) {
+          droppedArticleEntries += 1
+          warnings.push(`articleEntries[${idx}] 结构不对`)
+          return
+        }
+        kept.push(e)
+      })
+      if (droppedArticleEntries > 0) {
+        modified = true
+        articleEntries = kept
+      }
+    }
+  }
+
+  let sentenceTexts: Record<string, string> | undefined
+  if (value.sentenceTexts !== undefined) {
+    if (!isPlainObject(value.sentenceTexts)) {
+      modified = true
+      warnings.push('sentenceTexts 不是对象，已忽略')
+    } else {
+      const kept: Record<string, string> = {}
+      let dropped = 0
+      for (const [key, text] of Object.entries(value.sentenceTexts)) {
+        if (typeof text === 'string') kept[key] = text
+        else {
+          dropped += 1
+          warnings.push(`sentenceTexts[${key}] 不是字符串`)
+        }
+      }
+      if (dropped > 0) {
+        modified = true
+        sentenceTexts = kept
+      }
+    }
+  }
+
+  let tombstones: unknown[] | undefined
+  if (value.tombstones !== undefined) {
+    if (!Array.isArray(value.tombstones)) {
+      modified = true
+      warnings.push('tombstones 不是数组，已忽略')
+    } else {
+      const kept: unknown[] = []
+      let dropped = 0
+      value.tombstones.forEach((t, idx) => {
+        if (!isPlainObject(t) || typeof t.key !== 'string' || !t.key) {
+          dropped += 1
+          warnings.push(`tombstones[${idx}] 结构不对`)
+          return
+        }
+        kept.push(t)
+      })
+      if (dropped > 0) {
+        modified = true
+        tombstones = kept
+      }
+    }
+  }
+
+  if (!modified) {
+    return { library: value as unknown as VocabLibrary, droppedItems: 0, droppedArticleEntries: 0, warnings: [] }
+  }
+
+  const library: Record<string, unknown> = { ...value, items }
+  if (articleEntries !== undefined) library.articleEntries = articleEntries
+  else if (value.articleEntries !== undefined && !Array.isArray(value.articleEntries)) delete library.articleEntries
+  if (sentenceTexts !== undefined) library.sentenceTexts = sentenceTexts
+  else if (value.sentenceTexts !== undefined && !isPlainObject(value.sentenceTexts)) delete library.sentenceTexts
+  if (tombstones !== undefined) library.tombstones = tombstones
+  else if (value.tombstones !== undefined && !Array.isArray(value.tombstones)) delete library.tombstones
+  return {
+    library: library as unknown as VocabLibrary,
+    droppedItems,
+    droppedArticleEntries,
+    warnings,
+  }
+}

@@ -74,7 +74,8 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
 - 词库镜像（2026-12-25 起）在 IndexedDB 里存带格式标记的
   `{ format: 'vocab-blob-v1', value: Blob | 对象, count, at }`（`IdbVocabRepo.saveSerialized`），
   快照同样带标记并**按 10 分钟节流**（首版必留，连续评分不双写 26MB）；旧的无标记 Blob /
-  对象镜像仍可读，遇到未知 `format` 会显式报错而不是当词库对象解析（R-2 / R-5）。
+  对象镜像仍可读，遇到未知 `format` 会显式报错而不是当词库对象解析；
+  内容再过 `guardVocabLibrary`：顶层非对象 / 缺 `items` 数组直接拒绝，坏条目丢弃计数并在加载时提示（R-2 / R-5 / R-7）。
   **回滚旧前端前**：新前端写出的带标记记录，旧版 `load()` 不认识（会读成缺 `items` 的对象）；
   若必须回滚，先在旧版之外导出/备份词库（或清空 IndexedDB `shadowing-vocab`，在线时以
   SQLite 为准），不要带着离线未同步（`vocab:dirty`）的镜像直接降级。详细步骤见
