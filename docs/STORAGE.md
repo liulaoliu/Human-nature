@@ -71,6 +71,9 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
        └ 全部走原来的 IndexedDB 实现
 ```
 
+- 词库镜像（2026-12-25 起）在 IndexedDB 里存**整库 JSON Blob**（`IdbVocabRepo.saveSerialized`），
+  快照存 `{ value, count }`；旧的对象格式仍可读。这样每次在线落盘不用在主线程
+  `structuredClone` 26MB 对象（见 `docs/PERF-NOTES.md` §27）。
 - 迁移是**一次性、自动**的：服务端空库才把 IndexedDB 旧数据迁上去。
 - **目录分页**（2026-12-03）：`GET /articles/meta` 支持 `book` / `cursor` / `limit`，
   默认 `limit=100`、上限 500；`book` 三态 —— 不带 = 全部、`book=`（空串）= 未归书的「单篇」、

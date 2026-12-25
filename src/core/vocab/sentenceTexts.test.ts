@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createLibrary } from '../vocab'
 import { vocabItem } from '../testFixtures'
-import { compactSentenceTexts, hydrateSentenceTexts, sentenceTextKey } from './sentenceTexts'
+import { compactSentenceTexts, compactSentenceTextsAsync, hydrateSentenceTexts, sentenceTextKey } from './sentenceTexts'
 
 const SENTENCE = 'The bank raised its rate.'
 const source = (text = SENTENCE) => ({
@@ -89,5 +89,53 @@ describe('sentenceTexts：同一句只存一份', () => {
       sentenceTexts: { [key]: SENTENCE },
     }
     expect(hydrateSentenceTexts(lib).items[0].source?.sentenceText).toBe(SENTENCE)
+  })
+})
+
+
+describe('compactSentenceTextsAsync：分片压缩', () => {
+  it('结果与同步版完全一致，并在预算用尽时让出主线程', async () => {
+    const cases = [
+      libraryWithDuplicates(),
+      // 有冲突（同键不同句）：不共享
+      (() => {
+        const lib = libraryWithDuplicates()
+        lib.items[1].source = source('The bank raised its rates.')
+        return lib
+      })(),
+      // 只有没人引用的旧共享表：清掉
+      {
+        ...createLibrary(),
+        items: [vocabItem({ id: 'a', lemma: 'bank', source: { articleId: 'art-1', fileName: null, sentenceId: null, sentenceText: SENTENCE } })],
+        sentenceTexts: { orphan: SENTENCE },
+      },
+      // 全空：返回原对象
+      createLibrary(),
+    ]
+    for (const lib of cases) {
+      let yields = 0
+      let tick = 0
+      const got = await compactSentenceTextsAsync(lib, {
+        budgetMs: 1,
+        now: () => tick++ * 2,
+        yieldNow: async () => {
+          yields++
+        },
+      })
+      const want = compactSentenceTexts(lib)
+      expect(got).toEqual(want)
+      if (want === lib) expect(got).toBe(lib)
+    }
+    const lib = libraryWithDuplicates()
+    let yields = 0
+    let tick = 0
+    await compactSentenceTextsAsync(lib, {
+      budgetMs: 1,
+      now: () => tick++ * 2,
+      yieldNow: async () => {
+        yields++
+      },
+    })
+    expect(yields).toBeGreaterThan(0)
   })
 })

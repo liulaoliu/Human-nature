@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto'
 import { afterEach, describe, expect, it } from 'vitest'
 import { IdbVocabRepo } from './vocabRepo'
 import { createLibrary } from '../core/vocab'
+import { compactSentenceTexts } from '../core/vocab/sentenceTexts'
 import { vocabItem } from '../core/testFixtures'
 
 /**
@@ -97,6 +98,33 @@ describe('IdbVocabRepo：快照库', () => {
     const back = await repo.load()
     expect(back.items[0].source?.sentenceText).toBe('The bank raised its rate.')
     expect(back.items[1].source?.sentenceText).toBe('The bank raised its rate.')
+  })
+
+  it('saveSerialized 存整库 Blob：load / 快照都能读回且原文完整', async () => {
+    const name = dbName()
+    const repo = new IdbVocabRepo(name)
+    const source = { articleId: 'art-1', fileName: null, sentenceId: 's1', sentenceText: 'The bank raised its rate.' }
+    const hydrated = {
+      ...createLibrary(),
+      items: [vocabItem({ id: 'a', lemma: 'bank', source })],
+    }
+    const compact = compactSentenceTexts(hydrated)
+    const blob = new Blob([JSON.stringify(compact)], { type: 'application/json' })
+
+    await repo.saveSerialized(blob, { count: compact.items.length })
+
+    const raw = await readRaw(name)
+    expect(raw instanceof Blob).toBe(true)
+    const back = await repo.load()
+    expect(back.items).toHaveLength(1)
+    expect(back.items[0].source?.sentenceText).toBe('The bank raised its rate.')
+
+    const snapshots = await repo.listSnapshots()
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0].count).toBe(1)
+    expect((await repo.loadSnapshot(snapshots[0].at))?.items[0].source?.sentenceText).toBe(
+      'The bank raised its rate.',
+    )
   })
 
   it('未同步标记能落盘、读回并清除（v3 的 meta store）', async () => {

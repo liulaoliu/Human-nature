@@ -106,7 +106,9 @@ describe('HybridVocabRepo：409 后自动合并并重试', () => {
     const puts = storeRequest.mock.calls.filter((c) => c[1]?.method === 'PUT')
     expect(puts).toHaveLength(2)
     expect((puts[1][1]?.headers as Record<string, string>)?.['X-Vocab-Base']).toBe('srv-2')
-    const body = JSON.parse(String(puts[1][1]?.body)) as { items: { lemma: string }[] }
+    const rawBody = puts[1][1]?.body
+    const bodyText = rawBody instanceof Blob ? await rawBody.text() : String(rawBody)
+    const body = JSON.parse(bodyText) as { items: { lemma: string }[] }
     expect(body.items.map((it) => it.lemma).sort()).toEqual(['local', 'server'])
     expect((await local.load()).items.map((it) => it.lemma).sort()).toEqual(['local', 'server'])
     expect(await local.isDirty()).toBe(false)

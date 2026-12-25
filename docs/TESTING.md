@@ -1068,3 +1068,11 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     另：`--headless=new` 的 Chrome 在有真实窗口时也可用，不会顶掉你的桌面浏览器；
     用完记得关掉，别常驻占资源。
 
+92. **拼写输入卡顿要查「延迟落盘」而不是只盯输入框**（2026-12-25）。组末拼写 / 重学补考在
+    评分后 300ms 会触发整库词库落盘：26MB 的同步 `compactSentenceTexts` + `JSON.stringify`
+    + 字符串 `fetch` 会堵住键盘 500ms+，IndexedDB 镜像的 `structuredClone` 再堵 ~900ms；
+    超时锤炼因为进入时没有新评分落盘所以不卡。修法见 `docs/PERF-NOTES.md` §27：
+    压缩 / 序列化 / UTF-8 分片并在 `scheduler.postTask('background')` / `scheduler.yield()` 上让出，
+    `fetch` 传 Blob、IDB 直接存整库 JSON Blob；CDP 复现口径是「进入拼写页后立刻以 10ms 间隔连打
+    50 键」，看输入事件间隔与长任务（修前出现 300–760ms 空洞，修后最大 17ms）。
+

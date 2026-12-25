@@ -5,6 +5,7 @@ import { compactSentenceTexts, hydrateSentenceTexts } from '../core/vocab/senten
 import { mergeLibrariesForSync, sameLibrary } from '../core/vocab/tombstones'
 import { StoreConflictError, storeHealth, storeRequest } from './storeApi'
 import { HybridMode } from './hybridMode'
+import { serializeVocabPayload, type VocabPayload } from './vocabPayload'
 
 const DB_NAME = 'shadowing-vocab'
 /**
@@ -21,6 +22,40 @@ const META_STORE = 'meta'
 const DIRTY_KEY = 'vocab:dirty'
 /** 保留最近多少版（外加「历史最大的一版」永远不淘汰） */
 const SNAP_KEEP = 5
+
+function unwrapSnapshot(stored: unknown): unknown {
+  if (stored && typeof stored === 'object' && 'value' in stored && 'count' in stored) {
+    return (stored as { value?: unknown }).value
+  }
+  return stored
+}
+
+/** 本机镜像可能是新格式（整库 JSON Blob）或旧格式（对象）。 */
+function isBlobValue(value: unknown): value is Blob {
+  return typeof Blob !== 'undefined' && value instanceof Blob
+}
+
+function storedSnapshotCount(value: unknown): number {
+  if (!value || typeof value !== 'object') return 0
+  const o = value as { count?: unknown; items?: unknown }
+  if (typeof o.count === 'number') return o.count
+  return Array.isArray(o.items) ? o.items.length : 0
+}
+
+async function parseStoredLibrary(value: unknown): Promise<VocabLibrary> {
+  if (isBlobValue(value)) {
+    const parsed = JSON.parse(await value.text()) as VocabLibrary
+    return hydrateSentenceTexts(parsed)
+  }
+  if (value && typeof value === 'object') {
+    const wrapped = value as { payload?: unknown }
+    if (isBlobValue(wrapped.payload)) {
+      const parsed = JSON.parse(await wrapped.payload.text()) as VocabLibrary
+      return hydrateSentenceTexts(parsed)
+    }
+  }
+  return hydrateSentenceTexts(value as VocabLibrary)
+}
 
 /**
  * 词库持久化（IndexedDB）。
@@ -94,8 +129,9 @@ export class IdbVocabRepo implements VocabRepoPort {
   }
 
   async load(): Promise<VocabLibrary> {
-    const value = await this.run<VocabLibrary | undefined>(STORE, 'readonly', (s) => s.get(KEY))
-    return hydrateSentenceTexts(value ?? createLibrary())
+    const value = await this.run<VocabLibrary | Blob | undefined>(STORE, 'readonly', (s) => s.get(KEY))
+    if (value === undefined) return hydrateSentenceTexts(createLibrary())
+    return parseStoredLibrary(value)
   }
 
   async markDirty(): Promise<void> {
@@ -120,9 +156,9 @@ export class IdbVocabRepo implements VocabRepoPort {
   }
 
   /** 往快照库追加一版，并按策略瘦身（留最近 N 版 + 历史最大的一版）。 */
-  private async snapshot(library: VocabLibrary, at: string): Promise<void> {
+  private async snapshotStored(value: unknown, at: string, count: number): Promise<void> {
     const db = await this.open()
-    await this.run(SNAP_STORE, 'readwrite', (s) => s.put(library, at))
+    await this.run(SNAP_STORE, 'readwrite', (s) => s.put({ value, count }, at))
     // 瘦身：取全部 key（不读正文）
     let keys: string[] = []
     try {
@@ -137,13 +173,13 @@ export class IdbVocabRepo implements VocabRepoPort {
     let largestKey: string | null = null
     let largest = -1
     for (const k of sorted) {
-      const v = await new Promise<{ items?: unknown[] } | undefined>((resolve) => {
+      const stored = await new Promise<unknown>((resolve) => {
         const t = db.transaction(SNAP_STORE, 'readonly')
         const req = t.objectStore(SNAP_STORE).get(k)
-        req.onsuccess = () => resolve(req.result as { items?: unknown[] } | undefined)
+        req.onsuccess = () => resolve(req.result)
         req.onerror = () => resolve(undefined)
       })
-      const n = Array.isArray(v?.items) ? v.items.length : 0
+      const n = storedSnapshotCount(stored)
       if (n > largest) {
         largest = n
         largestKey = k
@@ -177,8 +213,10 @@ export class IdbVocabRepo implements VocabRepoPort {
       req.onsuccess = () => {
         const c = req.result
         if (!c) return resolve(out)
-        const lib = c.value as { items?: unknown[] }
-        out.push({ at: String(c.key), count: Array.isArray(lib?.items) ? lib.items.length : 0 })
+        const stored = c.value as { count?: unknown; items?: unknown[]; value?: unknown }
+        // 新格式 { value: 对象或 Blob, count }；旧格式直接是词库对象。
+        const count = typeof stored?.count === 'number' ? stored.count : storedSnapshotCount(unwrapSnapshot(stored))
+        out.push({ at: String(c.key), count })
         c.continue()
       }
       req.onerror = () => resolve(out)
@@ -189,8 +227,9 @@ export class IdbVocabRepo implements VocabRepoPort {
 
   async loadSnapshot(at: string): Promise<VocabLibrary | null> {
     try {
-      const value = (await this.run<VocabLibrary | undefined>(SNAP_STORE, 'readonly', (s) => s.get(at))) ?? null
-      return value ? hydrateSentenceTexts(value) : null
+      const stored = (await this.run<unknown>(SNAP_STORE, 'readonly', (s) => s.get(at))) ?? null
+      if (!stored) return null
+      return await parseStoredLibrary(unwrapSnapshot(stored))
     } catch {
       return null
     }
@@ -201,7 +240,16 @@ export class IdbVocabRepo implements VocabRepoPort {
     await this.run(STORE, 'readwrite', (s) => s.put(next, KEY))
     // 再落一版历史快照（多步可退；失败不影响主流程）
     try {
-      await this.snapshot(next, new Date().toISOString())
+      await this.snapshotStored(next, new Date().toISOString(), next.items.length)
+    } catch {
+      // 快照失败不挡主流程
+    }
+  }
+
+  async saveSerialized(payload: Blob, meta: { count: number }): Promise<void> {
+    await this.run(STORE, 'readwrite', (s) => s.put(payload, KEY))
+    try {
+      await this.snapshotStored(payload, new Date().toISOString(), meta.count)
     } catch {
       // 快照失败不挡主流程
     }
@@ -368,10 +416,12 @@ export class HybridVocabRepo implements VocabRepoPort {
           // 不能只看本机镜像写入时间：每次服务端保存成功也会写镜像，时间经常比服务端晚，
           // 会把另一台设备刚写入的词库当成旧版。老实现没有 isDirty 时退回时间比较。
           try {
-            const local = await this.local.load()
-            const server = hydrateSentenceTexts(r.value)
             if (typeof this.local.isDirty === 'function') {
+              // 先问「脏没脏」再读本机镜像：本地镜像是 26MB JSON Blob，解析一次 ~300ms，
+              // 正常在线且本机干净的绝大多数加载不需要读它（PERF-NOTES §27）。
               if (await this.local.isDirty()) {
+                const local = await this.local.load()
+                const server = hydrateSentenceTexts(r.value)
                 const merged = mergeLibrariesForSync(local, server)
                 if (sameLibrary(merged, server)) {
                   // 本机改动已经被服务端覆盖（例如别处更新更晚），清脏即可。
@@ -388,6 +438,7 @@ export class HybridVocabRepo implements VocabRepoPort {
                 return merged
               }
             } else {
+              const local = await this.local.load()
               const localAt = await this.localSavedAt(local)
               const serverAt = r.updatedAt ? Date.parse(r.updatedAt) : 0
               if (localAt > serverAt) {
@@ -442,11 +493,20 @@ export class HybridVocabRepo implements VocabRepoPort {
     }
   }
 
+  /** 写本机镜像：新仓储吃序列化好的 Blob（不在主线程 structured-clone 26MB 对象），旧/假仓储退回对象。 */
+  private writeLocalMirror(payload: VocabPayload): Promise<void> {
+    if (this.local.saveSerialized) {
+      return this.local.saveSerialized(payload.blob, { count: payload.count })
+    }
+    return this.local.save(payload.compact)
+  }
+
   async save(library: VocabLibrary): Promise<void> {
     // 撞过冲突就只读到底：见 conflict 字段的说明。
     if (this.conflict) throw this.conflict
     // 落盘前把重复的句子原文收进共享表（UI/业务仍然拿 hydrated 的 library）。
-    const next = compactSentenceTexts(library)
+    // 大词库压缩 + 序列化分片让出主线程，避免落盘时堵住拼写输入（PERF-NOTES §27）。
+    const payload = await serializeVocabPayload(library)
     if (await this.useSqlite()) {
       // 读失败后版本号不可信：先补 GET。这里服务端已有数据就直接拒绝，
       // **不做自动合并**——本地可能只是过期镜像，不能拿来复活旧数据。
@@ -457,7 +517,7 @@ export class HybridVocabRepo implements VocabRepoPort {
           if (e instanceof StoreConflictError) throw e
           // 服务端版本都读不到（断网/服务挂了）：按离线处理，本地存一份并置脏。
           this.hybrid.fail()
-          await this.preserveLocal(next)
+          await this.preserveLocal(payload)
           return
         }
       }
@@ -466,7 +526,7 @@ export class HybridVocabRepo implements VocabRepoPort {
           '/vocab',
           {
             method: 'PUT',
-            body: JSON.stringify(next),
+            body: payload.blob,
             ...(this.revision ? { headers: { 'X-Vocab-Base': this.revision } } : {}),
           },
           undefined,
@@ -476,8 +536,7 @@ export class HybridVocabRepo implements VocabRepoPort {
         this.revisionKnown = true
         // 镜像到 IndexedDB：SQLite 文件损坏/服务起不来时还有本机一份。
         // 这次服务端写成功了，清掉之前失败留下的“未同步”标记。
-        void this.local
-          .save(next)
+        void this.writeLocalMirror(payload)
           .then(async () => {
             try {
               await this.local.clearDirty?.()
@@ -492,14 +551,14 @@ export class HybridVocabRepo implements VocabRepoPort {
           // 别的地方先写了一版。先尝试**合并后重试一次**：
           // 本页这次的改动不能只留在内存里（2026-11-17 丢过一次生词）。
           // 合并不等于覆盖：按 lemma/按篇取并集 + 墓碑，再拿新版本号写。
-          if (await this.mergeAfterConflict(next)) return
+          if (await this.mergeAfterConflict(payload.compact)) return
 
           // 合并后仍冲突 / 合并失败：本页进入只读（conflict），
           // 但必须把这份改动落到本地并标脏，刷新后 load 还能合并回来。
           this.revision = e.updatedAt
           this.revisionKnown = true
           this.conflict = e
-          await this.preserveLocal(next)
+          await this.preserveLocal(payload)
           throw e
         }
         this.revisionKnown = false
@@ -508,7 +567,7 @@ export class HybridVocabRepo implements VocabRepoPort {
     }
     // 服务端没写成（或服务没起）：本地这份是**未同步**的，必须置脏；
     // 下次启动只有这种标记才允许本机优先。
-    await this.preserveLocal(next)
+    await this.preserveLocal(payload)
   }
 
   /**
@@ -525,15 +584,17 @@ export class HybridVocabRepo implements VocabRepoPort {
       const merged = mergeLibrariesForSync(next, serverLib)
       if (sameLibrary(merged, serverLib)) {
         // 本页没有服务端缺少的内容（或都已被墓碑删掉）：直接用服务端版本。
-        await this.local.save(serverLib)
+        const serverPayload = await serializeVocabPayload(serverLib)
+        await this.writeLocalMirror(serverPayload)
         await this.local.clearDirty?.()
         return true
       }
+      const mergedPayload = await serializeVocabPayload(merged)
       const r = await storeRequest<{ updatedAt?: string }>(
         '/vocab',
         {
           method: 'PUT',
-          body: JSON.stringify(compactSentenceTexts(merged)),
+          body: mergedPayload.blob,
           ...(this.revision ? { headers: { 'X-Vocab-Base': this.revision } } : {}),
         },
         undefined,
@@ -541,7 +602,7 @@ export class HybridVocabRepo implements VocabRepoPort {
       )
       if (r?.updatedAt) this.revision = r.updatedAt
       this.revisionKnown = true
-      await this.local.save(compactSentenceTexts(merged))
+      await this.writeLocalMirror(mergedPayload)
       await this.local.clearDirty?.()
       console.warn('[词库] 与服务器版本冲突，已自动合并并保存')
       return true
@@ -552,8 +613,8 @@ export class HybridVocabRepo implements VocabRepoPort {
   }
 
   /** 服务端写不成时把这一版留在本地并置脏：刷新后还能合并回来。 */
-  private async preserveLocal(next: VocabLibrary): Promise<void> {
-    await this.local.save(next)
+  private async preserveLocal(payload: VocabPayload): Promise<void> {
+    await this.writeLocalMirror(payload)
     try {
       await this.local.markDirty?.()
     } catch {

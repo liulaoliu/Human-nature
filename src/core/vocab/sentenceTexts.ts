@@ -29,49 +29,71 @@ function isEmptyText(text: string): boolean {
   return !text.trim()
 }
 
+function addText(texts: Map<string, string>, conflicts: Set<string>, key: string, text: string): void {
+  if (!key || isEmptyText(text)) return
+  const prev = texts.get(key)
+  if (prev !== undefined && prev !== text) {
+    conflicts.add(key)
+    return
+  }
+  texts.set(key, text)
+}
+
+function addRef(texts: Map<string, string>, conflicts: Set<string>, ref: MaybeRef): void {
+  addText(texts, conflicts, sentenceTextKey(ref), textOf(ref))
+}
+
+/** 按「一条词库引用」的固定顺序产出每一条句子引用（同步 / 异步压缩共用）。 */
+function* librarySentenceRefs(library: VocabLibrary): Generator<MaybeRef> {
+  for (const item of library.items) {
+    yield item.source
+    for (const ctx of item.contexts ?? []) yield ctx
+  }
+  for (const entry of library.articleEntries ?? []) yield entry
+}
+
+function* referencedKeyList(library: VocabLibrary): Generator<string> {
+  for (const ref of librarySentenceRefs(library)) {
+    const key = sentenceTextKey(ref)
+    if (key) yield key
+  }
+}
+
 /** 收集全库所有句子原文；同一键文本不一致时记为冲突，冲突键保留各自原文、不进共享表。 */
 function collect(library: VocabLibrary): { texts: Map<string, string>; conflicts: Set<string> } {
   const texts = new Map<string, string>()
   const conflicts = new Set<string>()
-  const add = (ref: MaybeRef) => {
-    const key = sentenceTextKey(ref)
-    const text = textOf(ref)
-    if (!key || isEmptyText(text)) return
-    const prev = texts.get(key)
-    if (prev !== undefined && prev !== text) {
-      conflicts.add(key)
-      return
-    }
-    texts.set(key, text)
-  }
-
   for (const [key, text] of Object.entries(library.sentenceTexts ?? {})) {
-    if (!key || typeof text !== 'string' || isEmptyText(text)) continue
-    const prev = texts.get(key)
-    if (prev !== undefined && prev !== text) conflicts.add(key)
-    else texts.set(key, text)
+    if (!key || typeof text !== 'string') continue
+    addText(texts, conflicts, key, text)
   }
-  for (const item of library.items) {
-    add(item.source)
-    for (const ctx of item.contexts ?? []) add(ctx)
-  }
-  for (const entry of library.articleEntries ?? []) add(entry)
+  for (const ref of librarySentenceRefs(library)) addRef(texts, conflicts, ref)
   for (const key of conflicts) texts.delete(key)
   return { texts, conflicts }
 }
 
 function referencedKeys(library: VocabLibrary): Set<string> {
   const keys = new Set<string>()
-  const add = (ref: MaybeRef) => {
-    const key = sentenceTextKey(ref)
-    if (key) keys.add(key)
-  }
-  for (const item of library.items) {
-    add(item.source)
-    for (const ctx of item.contexts ?? []) add(ctx)
-  }
-  for (const entry of library.articleEntries ?? []) add(entry)
+  for (const key of referencedKeyList(library)) keys.add(key)
   return keys
+}
+
+function stripRef<T extends SentenceRef>(
+  ref: T | null,
+  texts: Map<string, string>,
+  conflicts: Set<string>,
+): T | null {
+  const key = sentenceTextKey(ref)
+  if (!ref || !key || conflicts.has(key) || !texts.has(key)) return ref
+  if (isEmptyText(textOf(ref))) return ref
+  return { ...ref, sentenceText: '' }
+}
+
+function withoutUnusedTexts(library: VocabLibrary): VocabLibrary | null {
+  if (!library.sentenceTexts || Object.keys(library.sentenceTexts).length === 0) return library
+  const next: VocabLibrary = { ...library }
+  delete next.sentenceTexts
+  return next
 }
 
 /**
@@ -86,32 +108,99 @@ export function compactSentenceTexts(library: VocabLibrary): VocabLibrary {
   for (const key of [...texts.keys()]) {
     if (!referenced.has(key)) texts.delete(key)
   }
-  if (!texts.size) {
-    // 没有可共享的句子：只清掉旧 map 里没人引用的键
-    if (!library.sentenceTexts || Object.keys(library.sentenceTexts).length === 0) return library
-    const next: VocabLibrary = { ...library }
-    delete next.sentenceTexts
-    return next
-  }
-
-  const strip = <T extends SentenceRef>(ref: T | null): T | null => {
-    const key = sentenceTextKey(ref)
-    if (!ref || !key || conflicts.has(key) || !texts.has(key)) return ref
-    if (isEmptyText(textOf(ref))) return ref
-    return { ...ref, sentenceText: '' }
-  }
+  if (!texts.size) return withoutUnusedTexts(library) ?? library
 
   const items = library.items.map((item) => {
-    const source = strip(item.source)
-    const contexts = item.contexts?.map((ctx) => strip(ctx) as VocabContext)
+    const source = stripRef(item.source, texts, conflicts)
+    const contexts = item.contexts?.map((ctx) => stripRef(ctx, texts, conflicts) as VocabContext)
     if (source === item.source && contexts === item.contexts) return item
     return { ...item, source, contexts }
   })
   const articleEntries = library.articleEntries?.map((entry) => {
-    const next = strip(entry as unknown as SentenceRef) as unknown as ArticleVocabEntry
+    const next = stripRef(entry as unknown as SentenceRef, texts, conflicts) as unknown as ArticleVocabEntry
     if (next === entry) return entry
     return next
   })
+
+  return {
+    ...library,
+    items,
+    ...(articleEntries ? { articleEntries } : {}),
+    sentenceTexts: Object.fromEntries(texts),
+  }
+}
+
+export interface CompactSentenceTextsAsyncOptions {
+  /** 每处理这么久主动让出一次主线程；默认 4ms。 */
+  budgetMs?: number
+  now?: () => number
+  yieldNow?: () => Promise<void>
+}
+
+const defaultNow = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
+const defaultYieldNow = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+/**
+ * `compactSentenceTexts` 的异步分片版：结果完全一致，但每处理几毫秒就让出主线程，
+ * 避免 16k 词条的整库压缩落盘时堵住键盘输入（见 PERF-NOTES §27）。
+ */
+export async function compactSentenceTextsAsync(
+  library: VocabLibrary,
+  options: CompactSentenceTextsAsyncOptions = {},
+): Promise<VocabLibrary> {
+  const budgetMs = options.budgetMs ?? 4
+  const now = options.now ?? defaultNow
+  const yieldNow = options.yieldNow ?? defaultYieldNow
+  let last = now()
+  const shouldYield = () => budgetMs <= 0 || now() - last >= budgetMs
+  const pause = async () => {
+    await yieldNow()
+    last = now()
+  }
+
+  const texts = new Map<string, string>()
+  const conflicts = new Set<string>()
+  const shared = library.sentenceTexts ?? {}
+  for (const [key, text] of Object.entries(shared)) {
+    if (key && typeof text === 'string') addText(texts, conflicts, key, text)
+    if (shouldYield()) await pause()
+  }
+  for (const ref of librarySentenceRefs(library)) {
+    addRef(texts, conflicts, ref)
+    if (shouldYield()) await pause()
+  }
+  for (const key of conflicts) texts.delete(key)
+
+  const referenced = new Set<string>()
+  for (const key of referencedKeyList(library)) {
+    referenced.add(key)
+    if (shouldYield()) await pause()
+  }
+  for (const key of [...texts.keys()]) {
+    if (!referenced.has(key)) texts.delete(key)
+  }
+  if (!texts.size) {
+    const cleaned = withoutUnusedTexts(library)
+    return cleaned ?? library
+  }
+
+  const items: VocabLibrary['items'] = []
+  for (const item of library.items) {
+    const source = stripRef(item.source, texts, conflicts)
+    const contexts = item.contexts?.map((ctx) => stripRef(ctx, texts, conflicts) as VocabContext)
+    items.push(source === item.source && contexts === item.contexts ? item : { ...item, source, contexts })
+    if (shouldYield()) await pause()
+  }
+
+  let articleEntries: VocabLibrary['articleEntries']
+  if (library.articleEntries) {
+    articleEntries = []
+    for (const entry of library.articleEntries) {
+      const next = stripRef(entry as unknown as SentenceRef, texts, conflicts) as unknown as ArticleVocabEntry
+      articleEntries.push(next === entry ? entry : next)
+      if (shouldYield()) await pause()
+    }
+  }
 
   return {
     ...library,

@@ -612,6 +612,50 @@ CREATE INDEX IF NOT EXISTS idx_lang_points_article_sentence ON lang_points(
 
 ---
 
+## 27. 拼写输入「第一下快打就卡」：300ms 后的后台整库落盘堵住了主线程（2026-12-25）
+
+- **症状**：背单词时，三个拼写入口里 **组末拼写 / 重学补考** 刚进入时快速打字，
+  会「按了好几个键输入框纹丝不动」，删除也不是线性；**超时锤炼**没有这个问题。
+  等 1 秒再打基本不出现；同一个词删光重打也不会再卡（只发生在这个词第一次输入附近）。
+- **根因**：不是输入框本身，是 **学习评分后的整库自动落盘撞上了输入**：
+  1. `vocabSaver.persist` 在评分后 300ms 触发 `flush`，把 **16,713 词条 / 26.7MB** 的整库
+     `compactSentenceTexts`（CPU profile 单次 **242ms** self）+ `JSON.stringify`（**322–463ms**）
+     + 字符串体 `fetch`（同步编码 **140ms**）全跑在主线程；
+  2. 服务端写成功后，IndexedDB 镜像又用 `structuredClone` 写整库对象，实测 **901–1011ms**；
+  3. 组末拼写进入前刚评完最后一张学习卡、重学补考进入前刚点过评分/继续，300ms 定时器
+     恰好落在用户开始打字时；超时锤炼进入时没有新的评分落盘，所以不卡；等 1 秒让 flush
+     跑完，或同一个词删光再打（flush 已完成），自然不复现。
+- **CDP 实测（隔离 5190 端口 + 数据库副本 + 临时 profile，16,713 词 / 26.66MB JSON）**：
+  从学习卡点选项 → 下一词进入组末拼写 → 立刻以 10ms 间隔连打 50 个键。
+  - 修前：`compactSentenceTexts` 242ms / `save` 397ms CPU self，16ms 采样定时器出现 **430ms** 空洞；
+    输入事件相对进入组末拼写的时间戳出现 **294–761ms 空洞**，30+ 个键挤在 40ms 内一次冒出。
+  - 修后（同机同流程）：50 个键 8→495ms 落进输入框，**最大间隔 17ms、>50ms 间隔 0 个**，
+    打字期间无长任务；两个自动保存串行成功（PUT 200，28.3MB Blob），无 409。
+- **修法**：
+  1. `core/vocab/sentenceTexts.ts` 新增 `compactSentenceTextsAsync`：与同步版结果完全一致
+     （单测逐例比对），按 4ms 预算分片让出主线程；
+  2. `adapters/vocabPayload.ts`：分片 JSON 序列化 + 每 64KB 分片 `TextEncoder.encode`
+     成 `Uint8Array`，最后 `new Blob(parts)`（实测仅 15ms；**不要** `new Blob([26MB 字符串])`
+     或 `fetch(..., { body: string })`，分别同步 122ms / 140ms）；
+  3. 让出方式用 `scheduler.yield()` / `scheduler.postTask(..., { priority: 'background' })`，
+     兜底 `setTimeout(0)`。踩过的两个坑：
+     - `new Response(stream).blob()` 的 `ReadableStream.pull` 在微任务里连续跑，会把
+       `TextEncoder.encode` 500ms 连成一整段，输入事件照样被饿死；
+     - `MessageChannel` 连续 post 任务会饿死 `setInterval` / 定时器（16ms 采样间隔出现 693ms 空洞），
+       `postTask('background')` 才同时让输入、定时器、渲染都有机会跑；
+  4. `fetch` 改传 Blob（同步开销 1–2ms）；`IdbVocabRepo.saveSerialized(blob, { count })`
+     直接把整库 JSON Blob 存进 IndexedDB（Blob structured-clone 31ms 而不是对象 926ms），
+     快照存 `{ value, count }`（兼容旧对象快照）；`HybridVocabRepo.load` 先问 `isDirty()`
+     再决定要不要解析本地 Blob，正常在线加载不白读 26MB。
+- **遗留下的债**：服务端仍是「整库 PUT 28MB」；本轮只把它挪出主线程并分片，保存总耗时
+  仍约 1.4–1.9s（主要在服务端解析/落库）。若后续词库再涨一个量级，应考虑增量 vocab patch /
+  服务端接收压缩体，而不是继续加大整库写。
+- **教训**：**延迟执行的自动保存 ≠ 不卡输入**——只要它最终回主线程做随词库规模增长的
+  同步全量序列化，迟早会撞上用户正在输入的那 300ms；把大对象交给 `structuredClone`/`fetch body`
+  之前先量同步开销，真正要保证的是「每次长任务都短且会让出」。
+
+---
+
 ## 一句话总结
 
 > **交互热路径上，绝不允许出现随「词库规模 × 文档规模」增长的计算；派生计算要分层（随文档变 / 随词库变），大集合先索引成 `Set`/`Map`；重资产走静态服务，不进 bundle。**

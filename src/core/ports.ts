@@ -139,6 +139,11 @@ export interface LearningRepoPort {
 export interface VocabRepoPort {
   load(): Promise<VocabLibrary>
   save(library: VocabLibrary): Promise<void>
+  /**
+   * 写入已序列化好的整库 Blob，避免大词库每次落盘都在主线程压缩 / JSON.stringify。
+   * 不实现时由调用方回退到 `save(library)`（小数据 / 假仓储）。
+   */
+  saveSerialized?(payload: Blob, meta: { count: number }): Promise<void>
   clear(): Promise<void>
   /** 历史快照（新的在前）：每次覆盖都会留一份，误操作可回退多步 */
   listSnapshots?(): Promise<VocabSnapshot[]>
