@@ -23,6 +23,28 @@ const lib = (n: number) => ({
   ...createLibrary(),
   items: Array.from({ length: n }, (_, i) => vocabItem({ id: `w${i}`, word: `w${i}`, lemma: `w${i}` })),
 })
+const blobOf = (library: ReturnType<typeof lib>) =>
+  new Blob([JSON.stringify(compactSentenceTexts(library))], { type: 'application/json' })
+
+function addRawOp(name: string, value: unknown): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(name)
+    req.onsuccess = () => {
+      const db = req.result
+      const t = db.transaction('oplog', 'readwrite')
+      t.objectStore('oplog').add(value)
+      t.oncomplete = () => {
+        db.close()
+        resolve()
+      }
+      t.onerror = () => {
+        db.close()
+        reject(t.error)
+      }
+    }
+    req.onerror = () => reject(req.error)
+  })
+}
 
 const names: string[] = []
 function dbName(): string {
@@ -240,5 +262,101 @@ describe('IdbVocabRepo：快照库', () => {
     expect(snaps).toHaveLength(2)
     expect(snaps[0].count).toBe(3)
     expect((await repo.load()).items).toHaveLength(3)
+  })
+})
+
+describe('IdbVocabRepo：增量 op log（v4）', () => {
+  it('基础 Blob + appendLocalDelta 重放；新实例看到同一结果；整库写清空日志并记 revision', async () => {
+    const name = dbName()
+    const repo = new IdbVocabRepo(name)
+    await repo.saveSerialized(blobOf(lib(2)), { count: 2, serverRevision: 'rev-1' })
+    expect(await repo.getServerRevision()).toBe('rev-1')
+
+    await repo.appendLocalDelta(
+      {
+        upserts: [
+          vocabItem({ id: 'w0', word: 'w0', lemma: 'w0', meaning: '改' }),
+          vocabItem({ id: 'w2', word: 'w2', lemma: 'w2' }),
+        ],
+        removes: ['w1'],
+        sentenceTexts: { k1: '句一' },
+        tombstones: [],
+      },
+      { count: 2, serverRevision: 'rev-2' },
+    )
+    const loaded = await repo.load()
+    expect(loaded.items.map((it) => it.id)).toEqual(['w0', 'w2'])
+    expect(loaded.items[0]?.meaning).toBe('改')
+    expect(loaded.sentenceTexts).toEqual({ k1: '句一' })
+    expect(await repo.getServerRevision()).toBe('rev-2')
+
+    const reopened = new IdbVocabRepo(name)
+    expect((await reopened.load()).items.map((it) => it.id)).toEqual(['w0', 'w2'])
+    expect(await reopened.getServerRevision()).toBe('rev-2')
+
+    // 整库写回到基础镜像：日志清空
+    await repo.saveSerialized(blobOf(lib(1)), { count: 1, serverRevision: 'rev-3' })
+    expect((await repo.load()).items.map((it) => it.id)).toEqual(['w0'])
+    expect(await repo.getServerRevision()).toBe('rev-3')
+    expect(await repo.listSnapshots()).toHaveLength(1)
+
+    // serverRevision: null = 离线 / 未同步，不能留下旧 rev 让下次快速启动误用
+    await repo.markDirty()
+    await repo.saveSerialized(blobOf(lib(1)), { count: 1, serverRevision: null })
+    expect(await repo.getServerRevision()).toBeNull()
+  })
+
+  it('坏 op 忽略并提示，不拖垮同日志里的其它 op；没有基础镜像不能追加', async () => {
+    const name = dbName()
+    const repo = new IdbVocabRepo(name)
+    await repo.saveSerialized(blobOf(lib(1)), { count: 1, serverRevision: 'rev-1' })
+    await repo.appendLocalDelta(
+      { upserts: [vocabItem({ id: 'w9', word: 'w9', lemma: 'w9' })], removes: [] },
+      { count: 2, serverRevision: 'rev-2' },
+    )
+    await addRawOp(name, { delta: { upserts: [{ word: 'no-id' }], removes: [] }, count: 0 })
+    const loaded = await repo.load()
+    expect(loaded.items.map((it) => it.id)).toEqual(['w0', 'w9'])
+    expect(repo.takeNotice()?.message).toContain('1 处损坏')
+
+    const empty = new IdbVocabRepo(dbName())
+    await expect(
+      empty.appendLocalDelta({ upserts: [], removes: ['w0'] }, { count: 0, serverRevision: null }),
+    ).rejects.toThrow(/基础镜像不存在/)
+  })
+
+  it('从 v3（无 oplog）升级到 v4：补建 oplog、保留旧镜像与 meta 标记', async () => {
+    const name = dbName()
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open(name, 3)
+      req.onupgradeneeded = () => {
+        const db = req.result
+        db.createObjectStore('library')
+        db.createObjectStore('snapshots')
+        db.createObjectStore('meta')
+      }
+      req.onsuccess = () => {
+        const db = req.result
+        const t = db.transaction(['library', 'meta'], 'readwrite')
+        t.objectStore('library').put(
+          { format: MIRROR_FORMAT, value: blobOf(lib(2)), count: 2, at: '2026-10-24T00:00:00.000Z' },
+          'library',
+        )
+        t.objectStore('meta').put('rev-old', 'vocab:server-rev')
+        t.oncomplete = () => {
+          db.close()
+          resolve()
+        }
+        t.onerror = () => reject(t.error)
+      }
+      req.onerror = () => reject(req.error)
+    })
+    const repo = new IdbVocabRepo(name)
+    expect((await repo.load()).items.map((it) => it.id)).toEqual(['w0', 'w1'])
+    expect(await repo.getServerRevision()).toBe('rev-old')
+    await expect(
+      repo.appendLocalDelta({ upserts: [], removes: ['w0'] }, { count: 1, serverRevision: 'rev-2' }),
+    ).resolves.toBeUndefined()
+    expect((await repo.load()).items.map((it) => it.id)).toEqual(['w1'])
   })
 })

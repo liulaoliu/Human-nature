@@ -55,6 +55,7 @@ types ← core ← adapters ← reader
 | 语言点（词组/习语/用法）的收集与键规则 | `src/core/langPoints.ts` | 与 `vocab.ts`（单词规则）分开 |
 | 语言点手动编辑（表单 ↔ 数据、多行拆条、列表摘要、旧数据归一） | `src/core/language.ts` | `getSentenceLanguages` 负责兼容老数据（单条 `language`、列表字段是字符串）；结构 / 语法的换行与缩进原样保留。阅读 / 速读共用 `panels/LanguageEditor`；正文 / 速读 / 日志共用 `panels/LanguageLines`。**点遮罩不关闭**，只有「保存 / 取消」能关；点输入框展开、点框外收回 |
 | 单词的词形 / 合并 / 排期规则 | `src/core/vocab.ts`（对外出口）+ `src/core/vocab/*` | 子模块按职责分：`word` / `merge` / `analysis` / `library` / `review`；新规则放进对应子模块，别把 facade 再撑大 |
+| 词库增量 diff / apply / 是否回退整库 | `src/core/vocab/delta.ts` | `diffVocabLibraries` / `applyVocabDelta` / `shouldSendVocabDelta`；线协议字段与 `server/vocabDeltaProtocol.ts` 由 `delta.contract.test.ts` 钉住，两端改动必须同步 |
 | 打印/导出的「选哪些条目」 | `src/core/printPlan.ts` | 面板只收集选择 + 渲染 |
 | 仿写批改记录成册（A4 / Markdown） | `src/core/writingExport.ts` | 只做「记录 → 文本」；来源 / 稿次叫什么仍走 `writing.ts` 的 `writingRecordLabel`，别在导出里再写一份 |
 | 仿写历史的来源 / 本篇·全库筛选与清空范围 | `src/core/writingHistory.ts` | 金句课记录由小课堂自己展示；这里只分组 `writing / production / drillSentence`，清空只清当前筛选、永远保留金句课。视图用 `WritingHistoryList`，别在面板里重算来源 |
@@ -324,14 +325,17 @@ types ← core ← adapters ← reader
    `hooks/useVocabEdits`（只经 `persist`，且以 `libraryRef` 为基准避免连续写互相覆盖）；
    自动补全只由 `core/libraryAutoFill` 这一个 effect 写。新需求加「自动补全」→ 往计划函数里加一格。
 2. **读成功才写**：加载态三态（pending/ok/failed）；failed 时 persist 直接拒绝并提示先导备份。
-3. **覆盖前留快照**：仓储每次 save 追加一版历史（最近 5 版 + 历史最大的一版永久保留，
-   SQLite 侧以 gzip 存）。**界面没有一键退版**（「恢复上一版词库」已下线）；
+3. **覆盖前留快照**：整库覆盖（导入/备份/迁移/冲突兜底）追加一版历史，常规增量保存按
+   10 分钟节流留快照（最近 5 版 + 历史最大的一版永久保留，SQLite 侧 gzip 存；连续评分
+   不再每次双写 26MB）。**界面没有一键退版**（「恢复上一版词库」已下线）；
    误清/误导入靠「导入备份」或按需从 `/api/store/vocab/snapshots` / `data/backups/` 手工救。
-4. **写入要带版本号**：前端持有的是**整份**词库，任何保存都是全量覆盖，所以每次保存都带
-   `X-Vocab-Base: <读到的 updatedAt>`；服务端对不上返回 409。409 不能盲写、也不能只把改动留在内存：
-   先 GET 服务端最新版，按 lemma / 按篇条目合并（含墓碑）后带新 base **重试一次**；
-   仍冲突才进入只读，并把本页这一版写本地置脏，刷新后还能合并回来。**不带这个头 = 强制覆盖**，
-   只留给迁移脚本和 `tool/*.mjs`。详见下面「整份覆盖的代价」。
+4. **写入要带版本号**：前端在内存里仍持有**整份**词库，但常规评分/编辑优先走增量
+   `PATCH /vocab/delta`（`baseUpdatedAt: <读到的 updatedAt>` + 变化条目），导入/备份/迁移/
+   顺序变化/冲突兜底才走整库 `PUT /vocab`（`X-Vocab-Base: <updatedAt>`）。服务端对不上都返回 409。
+   409 不能盲写、也不能只把改动留在内存：先 GET 服务端最新版，按 lemma / 按篇条目合并（含墓碑）
+   后带新 base **重试一次**（整库 PUT）；仍冲突才进入只读，并把本页这一版写本地置脏（增量失败时
+   追加本地 op log + 清 revision），刷新后还能合并回来。**不带版本头 = 强制覆盖**，
+   只留给迁移脚本和 `tool/*.mjs`。详见下面「整份覆盖 / 增量的代价」。
 5. **同一份事实存多处**：词条 ← SQLite(`data/xueba.db`) / IndexedDB 镜像 / 文章 `Sentence.vocab` /
    待选清单(localStorage) / 错题本 / 「导出全部」JSON；语言点 ← 文章 `SentenceLanguage` / 词库里的语言点条目。
    → 坏了就靠「导入备份」＋ 历史快照 / `data/backups/`；写入侧永远走上面四条。
@@ -343,13 +347,17 @@ types ← core ← adapters ← reader
 > `LearningData.goldenDrills`（SQLite `golden_drill_records` + localStorage + 备份 + 文章包）。
 > 重新生成 AI 只换内容，**不删除**进度；导入旧备份没有这两个字段时保留现有数据。
 
-### 整份覆盖的代价（2026-10-22 两次事故的结构原因）
+### 整份覆盖 / 增量的代价（2026-10-22 两次事故的结构原因）
 
-前端持有整份词库，一次保存 = 全量 PUT。所以必须有：
+前端在内存里持有整份词库；2026-12-25 起常规保存改为 `PATCH /vocab/delta`，只发变化条目，
+但底层语义仍是「基于服务端版本的乐观写」：
 
 - **版本号**：`updatedAt` 严格单调递增（同毫秒连存会自增 1ms，否则旧客户端能蒙混过关），
-  写回时当作乐观锁的令牌；409 时先合并服务端最新版并重试一次，仍冲突才停写 + 本地置脏，
-  **不允许**在没合并的情况下拿新版本号把旧词库写上去。
+  整库 PUT 用 `X-Vocab-Base`、delta 用 `baseUpdatedAt` 当乐观锁令牌；409 时先合并服务端最新版
+  并整库重试一次，仍冲突才停写 + 本地置脏，**不允许**在没合并的情况下拿新版本号把旧词库写上去。
+- **不适合增量的场景**：条目顺序变化、可选区块 presence 变化、未知顶层字段、重复/空 key、
+  一次改动过大（阈值见 `core/vocab/delta.ts`）或编辑批量导入，直接回退整库 PUT，
+  不要硬拆 delta 让两端口径分叉。
 
 ### 存储：SQLite 主存，IndexedDB 只做兜底
 
@@ -359,9 +367,11 @@ types ← core ← adapters ← reader
 
 - 先改 `src/core/ports.ts` 的端口，再改 `src/adapters/*` 的 HybridRepo，**不要**在视图里直接 `fetch('/api/store')`；
 - 服务端只暴露固定路由（`server/storeApi.ts`），不加任意 SQL 接口；
-- SQLite 内部分两层：`vocab` / `articles` 的 `payload` JSON 是事实来源，
-  `words` / `article_sentences` / `lang_points` 等是**同一事务里重建的派生表**；
-  不要绕过 `saveVocab` / `saveArticle` 直接写派生表；
+- SQLite 内部分两层：词库（v18 起）以 `vocab_items` / `vocab_article_entries` /
+  `vocab_sentence_texts` / `vocab_tombstones` + `vocab_meta` 为事实来源（旧 `vocab` 单行只作
+  v17 迁移来源），文章仍是 `articles.payload` JSON；`words` / `article_sentences` /
+  `lang_points` 等是**同一事务里重建的派生表**；
+  不要绕过 `saveVocab` / `saveVocabDelta` / `saveArticle` 直接写主表或派生表；
 - schema 变更走 `PRAGMA user_version` 迁移；新表/新列要留旧库升级测试；
 - 用户资产写入必须同时考虑 IndexedDB 兜底和「导出全部」；
 - 上帝文件门禁扫描 `src/`、`tools/`、`server/`：新文件 >800 行直接失败，拆出去再写。
@@ -370,8 +380,9 @@ types ← core ← adapters ← reader
 
 | 东西 | 策略 | 为什么 |
 | --- | --- | --- |
-| `vocab_snapshots` | 最近 5 版，**gzip 存 BLOB** | 整库 payload 16MB，明文 6 版就是 96MB；压完 ~2MB |
-| `vocab` 主表 | gzip BLOB | 一次 INSERT 从 ~478ms 降到几十毫秒；排查用 `unpackPayload` 解一下 |
+| `vocab_snapshots` | 最近 5 版，**gzip 存 BLOB** | 整库 payload 16MB，明文 6 版就是 96MB；压完 ~2MB；delta 自动快照按 10 分钟节流，整库 PUT / 迁移强制留一版 |
+| 词库主存（v18） | `vocab_items` 等按 item 行存 `payload` TEXT + `vocab_meta` | 单条评分只 UPDATE 一行 + 单条 `words` 投影，不整库 parse/stringify/gzip；旧 `vocab` 单行只用于迁移 |
+| `words` 投影 | 增量/整库同一事务更新 | 查询用；不要和主表分开写 |
 | `data/backups/` | 每日一份 `VACUUM INTO`，留 5 天 | 防整库文件被删坏；一天 ~60-90MB |
 | `-wal` | 每次保存后 `wal_checkpoint(PASSIVE)`，启动与 `close()` 时 `TRUNCATE` | 一次保存写 16MB，PASSIVE 只「并」不「缩」，不主动截断会一直占几十 MB |
 | 空闲页 | 启动时 `freelist/total ≥ 15%` 才 `VACUUM` | 删过快照/文章后文件不会自己缩；但别每次启动都全量重写 |

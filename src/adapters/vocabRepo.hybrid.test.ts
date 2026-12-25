@@ -4,6 +4,8 @@ import type { VocabRepoPort } from '../core/ports'
 import type { VocabLibrary } from '../types/document'
 import { StoreConflictError } from './storeApi'
 import { createLibrary } from '../core/vocab'
+import { hydrateSentenceTexts } from '../core/vocab/sentenceTexts'
+import { applyVocabDelta, type VocabDelta } from '../core/vocab/delta'
 import { vocabItem } from '../core/testFixtures'
 
 const { storeHealth, storeRequest } = vi.hoisted(() => ({
@@ -429,5 +431,240 @@ describe('HybridVocabRepo：生产本机镜像路径（saveSerialized）', () =>
     expect(ops.indexOf('mark')).toBeGreaterThan(-1)
     expect(ops.indexOf('clear')).toBe(-1)
     expect(await local.isDirty?.()).toBe(true)
+  })
+})
+
+/** 支持 v4 op log 的内存镜像假实现（行为对齐 IdbVocabRepo）。 */
+class DeltaLocalFake implements VocabRepoPort {
+  base: VocabLibrary = createLibrary()
+  ops: VocabDelta[] = []
+  revision: string | null = null
+  dirty = false
+  saveSerializedCalls = 0
+  saveCalls = 0
+  appendCalls = 0
+  cleared = 0
+  async load(): Promise<VocabLibrary> {
+    let library = hydrateSentenceTexts(this.base)
+    for (const op of this.ops) library = hydrateSentenceTexts(applyVocabDelta(library, op))
+    return library
+  }
+  async save(library: VocabLibrary): Promise<void> {
+    this.saveCalls += 1
+    this.base = library
+    this.ops = []
+  }
+  async saveSerialized(
+    payload: Blob,
+    meta: { count: number; serverRevision?: string | null },
+  ): Promise<void> {
+    this.saveSerializedCalls += 1
+    this.base = JSON.parse(await payload.text()) as VocabLibrary
+    this.ops = []
+    this.revision = meta.serverRevision ?? null
+  }
+  async appendLocalDelta(
+    delta: VocabDelta,
+    meta: { count: number; serverRevision?: string | null },
+  ): Promise<void> {
+    this.appendCalls += 1
+    this.ops.push(delta)
+    this.revision = meta.serverRevision ?? null
+  }
+  async getServerRevision(): Promise<string | null> {
+    return this.revision
+  }
+  async markDirty(): Promise<void> {
+    this.dirty = true
+  }
+  async isDirty(): Promise<boolean> {
+    return this.dirty
+  }
+  async clearDirty(): Promise<void> {
+    this.dirty = false
+  }
+  async clear(): Promise<void> {
+    this.cleared += 1
+    this.base = createLibrary()
+    this.ops = []
+    this.revision = null
+    this.dirty = false
+  }
+}
+
+const flushBackground = async (until: () => boolean) => {
+  for (let i = 0; i < 40 && !until(); i++) {
+    await vi.runAllTimersAsync()
+    await Promise.resolve()
+  }
+}
+
+const updatedLib = (source: VocabLibrary, id: string, meaning: string): VocabLibrary => ({
+  ...source,
+  items: source.items.map((it) =>
+    it.id === id ? { ...it, meaning, updatedAt: '2026-12-25T00:00:00.000Z' } : it,
+  ),
+})
+
+describe('HybridVocabRepo：增量保存、op log 与 R-8 快速启动', () => {
+  it('load 全量后在后台写基础镜像并记录 revision；评分保存走 PATCH delta 且只追加一条 op', async () => {
+    const local = new DeltaLocalFake()
+    storeRequest.mockResolvedValueOnce({ value: lib(2), updatedAt: 'rev-1' })
+    const repo = new HybridVocabRepo(local)
+    const got = await repo.load()
+    expect(got.items).toHaveLength(2)
+    await flushBackground(() => local.saveSerializedCalls > 0)
+    expect(local.saveSerializedCalls).toBe(1)
+    expect(local.revision).toBe('rev-1')
+    expect(storeRequest.mock.calls[0]?.[0]).toBe('/vocab')
+
+    const next = updatedLib(got, 'w0', '改')
+    storeRequest.mockResolvedValueOnce({ updatedAt: 'rev-2', count: 2 })
+    await repo.save(next)
+
+    expect(storeRequest.mock.calls.map((c) => c[0])).toEqual(['/vocab', '/vocab/delta'])
+    const init = storeRequest.mock.calls[1]?.[1] as RequestInit
+    expect(init.method).toBe('PATCH')
+    const body = JSON.parse(String(init.body)) as {
+      baseUpdatedAt: string
+      upserts: Array<{ id: string }>
+      removes: string[]
+    }
+    expect(body.baseUpdatedAt).toBe('rev-1')
+    expect(body.upserts.map((it) => it.id)).toEqual(['w0'])
+    expect(body.removes).toEqual([])
+    expect(local.appendCalls).toBe(1)
+    expect(local.ops).toHaveLength(1)
+    expect(local.saveSerializedCalls).toBe(1)
+    expect(local.revision).toBe('rev-2')
+    expect(await local.isDirty()).toBe(false)
+    expect(await local.load()).toEqual(next)
+  })
+
+  it('R-8：本机干净且 /vocab/meta 版本一致 → 直接读本机（基础 + op log），跳过整库 GET', async () => {
+    const local = new DeltaLocalFake()
+    local.base = lib(2)
+    local.revision = 'rev-1'
+    storeRequest.mockResolvedValueOnce({ updatedAt: 'rev-1', count: 2 })
+    const repo = new HybridVocabRepo(local)
+    const got = await repo.load()
+    expect(got.items).toHaveLength(2)
+    expect(storeRequest.mock.calls.map((c) => c[0])).toEqual(['/vocab/meta'])
+
+    const next = updatedLib(got, 'w1', '快')
+    storeRequest.mockResolvedValueOnce({ updatedAt: 'rev-2', count: 2 })
+    await repo.save(next)
+    expect(storeRequest.mock.calls.map((c) => c[0])).toEqual(['/vocab/meta', '/vocab/delta'])
+    expect(local.appendCalls).toBe(1)
+    expect(await local.load()).toEqual(next)
+  })
+
+  it('R-8：meta 版本不一致 → 回退完整 GET，并在后台重写基础镜像、记录新 revision', async () => {
+    const local = new DeltaLocalFake()
+    local.base = lib(1)
+    local.revision = 'rev-old'
+    storeRequest
+      .mockResolvedValueOnce({ updatedAt: 'rev-2', count: 2 })
+      .mockResolvedValueOnce({ value: lib(2), updatedAt: 'rev-2' })
+    const repo = new HybridVocabRepo(local)
+    const got = await repo.load()
+    expect(got.items).toHaveLength(2)
+    expect(storeRequest.mock.calls.map((c) => c[0])).toEqual(['/vocab/meta', '/vocab'])
+    await flushBackground(() => local.saveSerializedCalls > 0)
+    expect(local.saveSerializedCalls).toBe(1)
+    expect(local.revision).toBe('rev-2')
+    expect((await local.load()).items).toHaveLength(2)
+  })
+
+  it('PATCH delta 409 → GET 最新版合并后整库 PUT 重试，本机写回新基础镜像', async () => {
+    const local = new DeltaLocalFake()
+    local.base = lib(2)
+    local.revision = 'rev-1'
+    storeRequest.mockResolvedValueOnce({ updatedAt: 'rev-1', count: 2 })
+    const repo = new HybridVocabRepo(local)
+    const got = await repo.load()
+
+    const localNext: VocabLibrary = {
+      ...got,
+      items: [...got.items, vocabItem({ id: 'local-new', word: 'local', lemma: 'local' })],
+    }
+    const serverLib: VocabLibrary = {
+      ...createLibrary(),
+      items: [
+        ...lib(2).items,
+        vocabItem({ id: 'server-new', word: 'server', lemma: 'server' }),
+      ],
+    }
+    storeRequest
+      .mockRejectedValueOnce(new StoreConflictError('stale', { updatedAt: 'rev-2', count: 3 }))
+      .mockResolvedValueOnce({ value: serverLib, updatedAt: 'rev-2' })
+      .mockResolvedValueOnce({ updatedAt: 'rev-3', count: 4 })
+
+    await repo.save(localNext)
+
+    expect(storeRequest.mock.calls.map((c) => c[0])).toEqual([
+      '/vocab/meta',
+      '/vocab/delta',
+      '/vocab',
+      '/vocab',
+    ])
+    const putInit = storeRequest.mock.calls[3]?.[1] as RequestInit
+    expect(putInit.method).toBe('PUT')
+    expect((putInit.headers as Record<string, string>)['X-Vocab-Base']).toBe('rev-2')
+    expect(local.saveSerializedCalls).toBe(1)
+    expect(local.revision).toBe('rev-3')
+    expect(local.ops).toHaveLength(0)
+    expect(await local.isDirty()).toBe(false)
+    expect((await local.load()).items.map((it) => it.id).sort()).toEqual([
+      'local-new',
+      'server-new',
+      'w0',
+      'w1',
+    ])
+  })
+
+  it('离线时 delta 失败：追加 op + 置脏，本地能回放；新启动 load 合并出本机改动', async () => {
+    const local = new DeltaLocalFake()
+    local.base = lib(2)
+    local.revision = 'rev-1'
+    storeRequest.mockResolvedValueOnce({ updatedAt: 'rev-1', count: 2 })
+    const repo = new HybridVocabRepo(local)
+    const got = await repo.load()
+    const next = updatedLib(got, 'w0', '离线改')
+    storeRequest.mockRejectedValueOnce(new Error('offline'))
+    await repo.save(next)
+
+    expect(local.appendCalls).toBe(1)
+    expect(local.ops).toHaveLength(1)
+    expect(local.revision).toBeNull()
+    expect(await local.isDirty()).toBe(true)
+    expect(await local.load()).toEqual(next)
+
+    // 模拟刷新 / 新页面启动：脏 + 无 revision → 完整 GET 后合并本地增量日志
+    storeRequest.mockReset()
+    storeRequest.mockResolvedValueOnce({ value: lib(2), updatedAt: 'rev-1' })
+    const reloaded = new HybridVocabRepo(local)
+    const merged = await reloaded.load()
+    expect((merged.items.find((it) => it.id === 'w0') as { meaning?: string }).meaning).toBe('离线改')
+    expect(reloaded.takeNotice()?.needsSave).toBe(true)
+  })
+
+  it('顺序变化等不适合增量时回退整库 PUT，并清空旧 op log', async () => {
+    const local = new DeltaLocalFake()
+    local.base = lib(2)
+    local.revision = 'rev-1'
+    storeRequest.mockResolvedValueOnce({ updatedAt: 'rev-1', count: 2 })
+    const repo = new HybridVocabRepo(local)
+    const got = await repo.load()
+    const reordered: VocabLibrary = { ...got, items: [...got.items].reverse() }
+    storeRequest.mockResolvedValueOnce({ updatedAt: 'rev-2', count: 2 })
+    await repo.save(reordered)
+
+    expect(storeRequest.mock.calls.map((c) => c[0])).toEqual(['/vocab/meta', '/vocab'])
+    expect((storeRequest.mock.calls[1]?.[1] as RequestInit).method).toBe('PUT')
+    expect(local.appendCalls).toBe(0)
+    expect(local.saveSerializedCalls).toBe(1)
+    expect(local.ops).toHaveLength(0)
+    expect(await local.load()).toEqual(reordered)
   })
 })

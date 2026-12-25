@@ -2,7 +2,38 @@
 
 最近一次：**2026-12-25** · 上一次：**2026-12-04**
 
-## 2026-12-25（背单词拼写输入卡顿：止血 + 根治方案交接）
+## 2026-12-25（T6 根治：服务端 v18 + 客户端 delta/op log + R-8）
+
+> 状态：**代码、测试、文档已提交**；`data/xueba.db` 仍是 v17，**5173 常驻服务尚未重启**。
+> 重启生产服务会在真实库上执行 v17→v18 迁移（自动先备份），需用户确认后再做；
+> 真实库的 `thrill` / `poor-me` / 空卡问题也未动。旧 `docs/reviews/2026-12-25-vocab-persist.md`
+> 的 R-1～R-8 代码项全部落地（逐条见该报告 §六）。
+
+### 已完成主题（按提交顺序）
+
+- `b2231a8` R-4：句内共享压缩规则复用 + 同步/异步差分测试。
+- `851ae37` R-2 / R-3 / R-5(客户端) / R-6：镜像格式标记、快照 10 分钟节流、
+  镜像写入串行 + 代号防竞态、生产 `saveSerialized` 路径测试。
+- `8c031de` R-7：本机镜像读取接 `guardVocabLibrary`，损坏提示并回退服务端。
+- `179f302` 服务端 T6：schema v18 `vocab_items` / `vocab_article_entries` /
+  `vocab_sentence_texts` / `vocab_tombstones` / `vocab_meta`；`PATCH /vocab/delta` + 409/400；
+  `GET /vocab/meta`、整库 `GET /vocab` ETag/304 + 版本缓存；整库 PUT 内容哈希相同快路径；
+  delta 自动快照 10 分钟节流；工具脚本优先读规范化表、无表回退旧 `vocab`。
+- 客户端 T6（本次提交）：`src/core/vocab/delta.ts`（diff/apply/阈值/协议契约）；
+  IndexedDB v4 新增 `oplog` + `vocab:server-rev`；`HybridVocabRepo` 常规保存走 PATCH delta +
+  本地追加 op，409 复用整库合并、离线/镜像失败本地兜底；R-8 本机干净且 revision 一致时只查
+  `/vocab/meta` 跳过整库 GET；`vocabRepo.ts` 的 Idb/Memory 实现拆到 `vocabRepoIdb.ts` 保持门禁线下。
+
+### 验证
+
+- 客户端定向：`src/core/vocab/delta.test.ts`（5）、`delta.contract.test.ts`（1）、
+  `vocabRepo.idb.test.ts`（12）、`vocabRepo.hybrid.test.ts`（含新增 delta/meta/离线/回退用例）全过。
+- 服务端：`server/vocabDelta.test.ts`（7）、`server/server.test.ts` 等通过。
+- 静态：`tsc -b`、`tsc -p tsconfig.server.json`、上帝文件 / hook / 架构 R1–R10、ESLint 通过。
+- **未完成/待确认**：真实 5173 重启与 v18 迁移；真实库词感数据体检修复（`thrill` 等）；
+  全量 `npm run gates` 仍会被 `check_vocab_sense` 扫真实库坏数据拦下。
+
+## 2026-12-25（背单词拼写输入卡顿：止血 + 根治方案交接，历史记录）
 
 > 用户报：组末拼写（1）/ 重学补考（3）刚进入时快速打字，会「按了好几个键输入框不动」，
 > 删除也不线性；**超时锤炼（2）不卡**；等 1 秒再打基本不出现；同一个词删光重打也不再卡。

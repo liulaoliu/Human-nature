@@ -74,3 +74,36 @@
 5. **存储增长（R-5）**：连续评分 20 次后观察 IndexedDB 与 `data/xueba.db`（含 WAL/snapshots）增长是否受控；导入一份大词库备份后确认快照条数不爆炸。
 6. **导入与多端**：多文件导入一批文章，确认目录排序稳定、时间戳一致；恢复快照、导出备份再导入、另一台设备同步/冲突提示均正常。
 7. **服务健康**：`node server/status.ts`、`GET /api/store/health`（v17，升级后应为 v18）、`GET /reader` 资源版本一致。
+
+## 六、修复记录（2026-12-25）
+
+> 代码项 R-1～R-8 已全部按主题提交并补测试；真实 `data/xueba.db` 的 v17→v18 迁移、
+> 5173 重启验证、以及真实库词感数据修复（`thrill` / `poor-me` / 空卡）**尚未执行**，
+> 需用户确认备份后处理（见 §五）。
+
+| 条目 | 状态 | 提交 / 改动 |
+|---|---|---|
+| R-1 | ✅ 已修 | 服务端 `179f302`（v18 规范化表 + delta + 投影增量 + 快照节流 + 整库哈希快路径）；客户端本次提交（`delta.ts` + `HybridVocabRepo` PATCH delta + IndexedDB op log） |
+| R-2 | ✅ 已修 | `851ae37`：镜像记录加 `format: 'vocab-blob-v1'`，未知格式显式报错；`docs/STORAGE.md` 写清旧前端回滚注意（含 IndexedDB v4 兼容） |
+| R-3 | ✅ 已修 | `851ae37`：新增生产 `saveSerialized` 假仓储测试（Blob 写入、干净加载跳过本地解析、镜像失败不影响保存、脏时合并） |
+| R-4 | ✅ 已修 | `b2231a8`：抽取共享压缩步骤 + 同步/异步差分与特殊字符边界测试 |
+| R-5 | ✅ 已修 | 服务端 `179f302`（delta 快照 10 分钟节流、整库 PUT 强制快照）；客户端 `851ae37`（快照 10 分钟节流） |
+| R-6 | ✅ 已修 | `851ae37`：`mirrorQueue` 串行 + `mirrorVersion` 代号防旧回调清脏；并发测试覆盖 |
+| R-7 | ✅ 已修 | `8c031de`：`guardVocabLibrary` 运行时守卫、坏条目计数提示、本机损坏回退服务端 |
+| R-8 | ✅ 已修 | 服务端 `179f302`（`/vocab/meta` + ETag/200/304 + 版本缓存）；客户端本次提交（干净 + revision 一致只查 meta，读本地基础 Blob + op log；不一致回退 GET 并后台补基础镜像） |
+
+### 新增测试锚点
+
+- `src/core/vocab/delta.test.ts`：diff/apply、顺序与可选字段 presence、未知顶层字段、阈值。
+- `src/core/vocab/delta.contract.test.ts`：客户端字段清单 ↔ `server/vocabDeltaProtocol.ts`。
+- `src/adapters/vocabRepo.idb.test.ts`：v4 升级、op log 追加/重放、坏 op 提示、整库写清日志与 revision。
+- `src/adapters/vocabRepo.hybrid.test.ts`：delta PATCH 请求体/成功写 op、`/vocab/meta` 快速启动与
+  版本变化回退、409 整库合并、离线 delta 置脏回放、顺序变化回退 PUT。
+- `server/vocabDelta.test.ts`：v17→v18 备份迁移、delta 与 PUT 深等与投影、冲突/校验、
+  快照节流、HTTP `/vocab/meta` / ETag 304 / `PATCH /vocab/delta`。
+
+### 留给人工 / 后续
+
+- [ ] 确认备份后在真实环境重启 5173，触发 `data/xueba.db` v17→v18 迁移并验证 health v18、meta、ETag。
+- [ ] 真实浏览器测一次评分保存请求体为 KB 级、离线评分→恢复在线合并、旧标签页刷新。
+- [ ] 处理真实库 `thrill` 矛盾 / `poor-me` / 54 张空卡（先备份，再考虑 `audit-vocab.mjs --fix`）。

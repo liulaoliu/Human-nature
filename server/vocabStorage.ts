@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { nowIso } from './sqliteUtil.ts'
 import { isRecord, asRecord } from './types/guards.ts'
 import { applyVocabProjectionDelta } from './sqliteVocab.ts'
+export { VOCAB_DELTA_FIELDS } from './vocabDeltaProtocol.ts'
 
 /**
  * 词库规范化主存（schema v18）。

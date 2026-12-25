@@ -608,8 +608,9 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
 - **别加 `--no-file-parallelism`**：全量 270 个文件串行要 ~10 分钟（jsdom 环境是大头），
   并行只要 **45 秒左右**。要限并发就 `--pool=forks --maxWorkers=4 --minWorkers=1`
   （只给 `--maxWorkers` 会和默认的 minForks 打架，报 `options.minThreads and options.maxThreads must not conflict`）。
-- **`check_vocab_sense` 读的是压缩 payload**：`data/xueba.db` 的 `vocab.payload` 现在是
-  gzip BLOB，脚本里必须 `gunzip` 后再 `JSON.parse`；直接 `String(payload)` 会得到一串逗号数字。
+- **`check_vocab_sense` / `audit-vocab` 读的词库来源**（2026-12-25 起）：优先读 schema v18 的
+  `vocab_meta` + `vocab_items` 等规范化表；没有规范化表（旧 v17 库）才回退旧 `vocab.payload`
+  （gzip BLOB 需先 `gunzip` 再 `JSON.parse`，直接 `String(payload)` 会得到一串逗号数字）。
 - 机器是 **16GB 物理内存**（开发机），并发开满会互相挤；tsc 报
   `Fatal process out of memory: Zone` 是系统提交内存（物理 + 页面文件）见底，不是配置问题：
   等一会儿再跑，或 `--max-old-space-size=2048`。
@@ -1089,4 +1090,23 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     形状抛 `VocabLibraryFormatError`、坏条目过滤并让加载提示；`HybridVocabRepo` 在线时
     退回服务端版本并提示“本机词库镜像读取失败/损坏”。测试要断言顶层坏形状抛错、坏条目计数、
     合法老数据引用不变。
+
+95. **词库增量保存 / IndexedDB op log / 快速启动的四个坑**（2026-12-25）。
+    - **op log 记录是 `{ delta, count }`，不是裸 delta**：`IdbVocabRepo.load` 重放前先取 `.delta`
+      （否则 `applyVocabDelta` 拿不到 `upserts/removes` 直接抛错，坏 op 被吞后评分像没写进本地镜像）；
+      损坏的 op 忽略并提示，缺基础镜像时不应用日志；整库 `saveSerialized` / `save` / `clear` 必须
+      在同一个事务里清空 `oplog` 并按需改 `meta` 的 `vocab:server-rev`。
+    - **delta 不是所有保存都能走**：`diffVocabLibraries` 要求顺序不变、可选区块 presence 不变、
+      无未知顶层字段、key 唯一非空；`shouldSendVocabDelta` 还限制改动条数（200 item / 500 操作，
+      大库过半回退）。任一不满足必须回退整库 PUT，不要为了省流量硬造 delta。
+    - **delta 失败也要有本地退路**：在线 PATCH 409 → 复用 `mergeAfterConflict` 整库合并重试一次；
+      合并失败进入只读并追加本地 op + 清 revision + 标脏；离线/网络失败同路径。
+      本地追加失败时退回整库 `serializeVocabPayload` + `preserveLocal`，保证改动不丢。
+    - **R-8 快速启动只认「干净 + revision 一致」**：`load` 先 `isDirty()` 且本地存有
+      `server-rev`，再请求 `/vocab/meta`；一致才读本地（基础 Blob + op log 重放）并跳过整库 GET。
+      脏、版本不同、读失败、请求失败一律回退完整 `GET /vocab`，成功后经 `mirrorQueue` 后台
+      `serializeVocabPayload` 补写基础镜像并记录新 revision（写完后 delta 才能继续走增量）。
+      测试用 `src/adapters/vocabRepo.idb.test.ts`（fake-indexeddb v4/升级/坏 op）和
+      `src/adapters/vocabRepo.hybrid.test.ts`（DeltaLocalFake：PATCH 体 / meta 快速路径 / 409 合并 /
+      离线回放 / 顺序变化回退 PUT）覆盖；跨端字段清单由 `src/core/vocab/delta.contract.test.ts` 锁定。
 

@@ -2,6 +2,7 @@
 
 import type { LearningData } from './learning'
 import type { ArticleDigestPage, ArticleDigestQuery } from './articleDigest'
+import type { VocabDelta } from './vocab/delta'
 import type { SavedArticle, VocabLibrary } from '../types/document'
 
 export type { ArticleDigestPage, ArticleDigestQuery } from './articleDigest'
@@ -143,7 +144,12 @@ export interface VocabRepoPort {
    * 写入已序列化好的整库 Blob，避免大词库每次落盘都在主线程压缩 / JSON.stringify。
    * 不实现时由调用方回退到 `save(library)`（小数据 / 假仓储）。
    */
-  saveSerialized?(payload: Blob, meta: { count: number }): Promise<void>
+  saveSerialized?(payload: Blob, meta: { count: number; serverRevision?: string | null }): Promise<void>
+  /**
+   * 把一条增量追加到本机镜像（IndexedDB op log）。支持时评分保存只写一条小记录，
+   * 不再整库序列化/落盘。`serverRevision` 为 `null` 表示本地脏（未同步）。
+   */
+  appendLocalDelta?(delta: VocabDelta, meta: { count: number; serverRevision?: string | null }): Promise<void>
   clear(): Promise<void>
   /** 历史快照（新的在前）：每次覆盖都会留一份，误操作可回退多步 */
   listSnapshots?(): Promise<VocabSnapshot[]>
@@ -159,6 +165,9 @@ export interface VocabRepoPort {
   markDirty?(): Promise<void>
   isDirty?(): Promise<boolean>
   clearDirty?(): Promise<void>
+  /** 上次与服务端对齐的 `updatedAt`（用于 R-8 启动只查 /vocab/meta，版本相同直接用本机）。 */
+  getServerRevision?(): Promise<string | null>
+  setServerRevision?(revision: string | null): Promise<void>
   /**
    * 取一条“这次加载需要让用户知道”的提示（取完即清，避免每次渲染重复弹）。
    * `needsSave` 表示合并结果需要回写一次服务端。

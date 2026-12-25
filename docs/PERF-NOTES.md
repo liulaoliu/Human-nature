@@ -675,6 +675,11 @@ CREATE INDEX IF NOT EXISTS idx_lang_points_article_sentence ON lang_points(
   - **服务端压缩/流式上传** 只省网络和内存，不解决客户端全量序列化；增量保存落地后优先级更低。
   - **本轮为什么不直接上增量**：要动服务端表结构/接口、本地镜像格式、冲突合并、导出/备份和
     同步契约测试，是跨存储协议的迁移；先止血保正确性，增量保存应单独按数据协议改造来做。
+- **后续落地（2026-12-25 当天同轮完成）**：上述首选根治已实现 —— 服务端 schema v18 规范化表 +
+  `PATCH /api/store/vocab/delta` + `/vocab/meta`/ETag（`179f302`），客户端 `core/vocab/delta.ts`
+  diff/阈值、IndexedDB v4 `oplog`、`HybridVocabRepo` 增量保存与 R-8 启动快速路径（见
+  `docs/STORAGE.md` / `docs/TESTING.md` #95）；常规评分不再整库序列化/上传。真实库迁移与服务重启
+  待确认后验证，详见 `docs/reviews/2026-12-25-vocab-persist.md` §六。
 - **教训**：**延迟执行的自动保存 ≠ 不卡输入**——只要它最终回主线程做随词库规模增长的
   同步全量序列化，迟早会撞上用户正在输入的那 300ms；把大对象交给 `structuredClone`/`fetch body`
   之前先量同步开销，真正要保证的是「每次长任务都短且会让出」。另外，**性能验证必须带

@@ -60,13 +60,15 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
 ```
 页面启动
   ├ GET /api/store/health 通
+  │    ├ GET /api/store/vocab/meta → 本机干净且 revision 一致时直接用本地镜像（基础 Blob + op log），跳过整库下载
   │    ├ GET /api/store/vocab|articles → 用 SQLite（vocab 响应带 updatedAt，写回时作乐观锁的 base）
   │    ├ GET /api/store/books → 书目录 + 每本文章数（不读文章 payload）
   │    ├ GET /api/store/articles/meta?book=&cursor=&limit=&q= → 目录分页 + 标题搜索（不读 payload）
   │    ├ GET /api/store/articles/digest?cursor=&limit= → 语言点投影（只读有语言点的句子，约 2.1MB）
   │    ├ 服务端空库 → 把 IndexedDB 里的旧数据迁上去（if-empty，事务内检查）
-  │    ├ PUT /api/store/vocab 带 X-Vocab-Base → 版本对不上返回 409（不覆盖，提示刷新）
-  │    └ 每次写 SQLite 成功 → 顺手镜像一份 IndexedDB（本机备份）
+  │    ├ PATCH /api/store/vocab/delta 带 baseUpdatedAt → 常规评分只提交变化条目（base 不匹配 409）
+  │    ├ PUT /api/store/vocab 带 X-Vocab-Base → 导入/备份/迁移/冲突兜底；版本对不上 409（不覆盖，提示刷新）
+  │    └ 每次写 SQLite 成功 → 增量成功只追加一条本地 op log；整库写才重写基础 Blob + 清空日志
   └ 不通 / 503 / 静态部署
        └ 全部走原来的 IndexedDB 实现
 ```
@@ -85,10 +87,23 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
   快照同样带标记并**按 10 分钟节流**（首版必留，连续评分不双写 26MB）；旧的无标记 Blob /
   对象镜像仍可读，遇到未知 `format` 会显式报错而不是当词库对象解析；
   内容再过 `guardVocabLibrary`：顶层非对象 / 缺 `items` 数组直接拒绝，坏条目丢弃计数并在加载时提示（R-2 / R-5 / R-7）。
-  **回滚旧前端前**：新前端写出的带标记记录，旧版 `load()` 不认识（会读成缺 `items` 的对象）；
+  **回滚旧前端前**：新前端写出的带标记记录，旧版 `load()` 不认识（会读成缺 `items` 的对象），
+  且 IndexedDB 已升到 **v4**（新增 `oplog`），旧版按 v3 `open` 会直接 `VersionError`；
   若必须回滚，先在旧版之外导出/备份词库（或清空 IndexedDB `shadowing-vocab`，在线时以
   SQLite 为准），不要带着离线未同步（`vocab:dirty`）的镜像直接降级。详细步骤见
   `docs/reviews/2026-12-25-vocab-persist.md` R-2。
+- 词库增量镜像（2026-12-25，IndexedDB **v4**）：`shadowing-vocab` 新增 autoIncrement `oplog`
+  store（每条 `{ delta, count }`），`meta` 新增 `vocab:server-rev`。读取 = 基础 Blob 按 key 顺序
+  重放 op log，损坏的 op 忽略并提示（无基础镜像不应用日志）。
+  在线 `PATCH /vocab/delta` 成功：只追加一条 op → 更新 `server-rev` → 清脏（不写 26MB）；
+  离线 / 冲突只读：追加 op → 删除 `server-rev` → 标脏，下次启动合并上传；
+  整库 PUT / 导入 / 迁移 / 镜像失败兜底：重写基础 Blob 并清空 oplog。
+  `diffVocabLibraries` 遇到顺序变化、可选区块 presence 变化、未知顶层字段、重复/空 key 或改动
+  超过阈值（200 item / 500 操作，或大库改动过半）返回 null / false，回退整库 PUT。
+  R-8 快速启动：本机 `isDirty()===false` 且存有 `server-rev` → 只请求 `/vocab/meta`，版本一致就
+  直接读本地；版本不一致、脏、读取失败或服务端不可用 → 走完整 GET，并在 `mirrorQueue` 里后台
+  `serializeVocabPayload` 补写基础 Blob + 记录 revision。`appendLocalDelta` / `getServerRevision`
+  是 `VocabRepoPort` 的可选方法，内存仓储 / 旧假仓储自动走原来的整库兼容路径。
 - 迁移是**一次性、自动**的：服务端空库才把 IndexedDB 旧数据迁上去。
 - **目录分页**（2026-12-03）：`GET /articles/meta` 支持 `book` / `cursor` / `limit`，
   默认 `limit=100`、上限 500；`book` 三态 —— 不带 = 全部、`book=`（空串）= 未归书的「单篇」、
