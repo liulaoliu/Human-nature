@@ -98,6 +98,23 @@
   会退回 `ar.list()` 拉整库。这是**有意保留的退路**，不是漏改。
 - **触发条件**：不需要动。只有在真的放弃老服务端兼容时才删。
 
+### T6. 词库每次评分都整库落盘（26.7MB；2026-12-25 已触发，下次开工优先）
+
+- **现状**：评分/编辑走 `vocabSaver.persist` → `HybridVocabRepo.save` → 整库
+  `compactSentenceTexts` + JSON 序列化 + `PUT /api/store/vocab`，服务端
+  `vocab.payload` 是单行 TEXT（压缩存），每次 `saveVocab` 还要整库 `JSON.stringify` /
+  gzip / 写 `vocab_snapshots` / 全量比较 `rebuildVocabProjection`。
+  2026-12-25 已把客户端主线程序列化分片异步化（止血，见 `docs/PERF-NOTES.md` §27 /
+  `docs/HANDOFF.md` 2026-12-25），但一次评分仍上传 **28.3MB**、服务端落库 ~1.4–1.9s。
+- **触发条件**：**已触发**（用户明确认为异步分片只是扬汤止沸，要求下一轮根治）。
+- **根治方向**：增量 delta + 服务端规范化/按 item 存储（`PATCH /api/store/vocab/delta`
+  + schema v18 的 `vocab_items` 等），客户端只提交变更条目、IndexedDB 按 item 镜像；
+  导入/备份/迁移仍保留整库 PUT。完整拆解、回滚注意与验收清单见
+  `docs/HANDOFF.md` 的 2026-12-25 交接。**不要只做客户端省流量**——服务端单行
+  `vocab.payload` 的 parse/stringify 仍会堵服务端，必须一起拆。
+- **中期备选**：不改协议时，按 item 用 `WeakMap` 缓存 compact JSON/UTF-8 片段，
+  保存只重编码变化项（客户端 CPU ~700ms → 几十 ms，但网络/服务端仍是整库）。
+
 ---
 
 > **2026-11-06 奶牛工棚复审：已修 6 个 commit，剩下留给下一棒**

@@ -1,6 +1,140 @@
 # 交接记录
 
-最近一次：**2026-12-04** · 上一次：**2026-12-03**
+最近一次：**2026-12-25** · 上一次：**2026-12-04**
+
+## 2026-12-25（背单词拼写输入卡顿：止血 + 根治方案交接）
+
+> 用户报：组末拼写（1）/ 重学补考（3）刚进入时快速打字，会「按了好几个键输入框不动」，
+> 删除也不线性；**超时锤炼（2）不卡**；等 1 秒再打基本不出现；同一个词删光重打也不再卡。
+> 用户明确说「晚上回家再说」，本轮先完成可验证的止血、复盘、提交推送，**增量保存根治留到下次开工**。
+
+### 一、完整分析（为什么是 1/3 卡、2 不卡）
+
+- 真实库：**16,713 条 / 26.7MB JSON**（compact 后仍是这个量级）。
+- 评分后 `vocabSaver.persist` 等待 `PERSIST_DELAY_MS = 300ms` 才 `flush`：
+  1. `HybridVocabRepo.save` → `compactSentenceTexts`（CPU profile **242ms** self）
+     + `JSON.stringify`（**322–463ms**）+ 字符串体 `fetch`（同步编码 **140ms**）；
+  2. 服务端写成功后本机 IndexedDB 镜像又 `structuredClone` 整库对象（**901–1011ms**）。
+  整段都在主线程；打字恰好落在 300ms 定时器附近就被堵住。
+- 对号入座：
+  - **组末拼写（1）**：进入前最后一张学习卡刚评分 → 300ms 后落盘撞上第一下打字；
+  - **重学补考（3）**：答错/继续/评分同样立即 `persist`；拼错后重打还会再触发一次；
+  - **超时锤炼（2）**：只是计时器状态切到锤炼，进入时没有新的评分落盘，所以不卡；
+  - 等 1 秒 / 删光重打：落盘已经跑完，定时器不会重复触发。
+- **为什么之前没早发现**（已写进 `docs/PERF-NOTES.md` §27）：
+  1. #13（按键重绘整页）、#26（秒表每秒重绘）都只盯「按键 → render」路径，没把延迟落盘
+     纳入输入热路径；#26 甚至写错了「延迟大头在输入本身」的结论；
+  2. 单测词库只有几条~几百条，全量保存不到 1ms；没有大词库/评分后立刻打字的时序测试；
+  3. 之前 CDP 只看平均 `ScriptDuration` / 总延迟，没看**逐键间隔尾部**，采样窗口没覆盖 300ms 落盘。
+
+### 二、CDP 实测（口径可复现）
+
+隔离环境：另起 `5190` 端口 + `data/xueba.db` 副本（`/tmp/opencode/xueba-test.db`）+ 临时 Chrome
+profile；不碰 5173 和用户数据。步骤：打开文章 → 背单词 → 答 `bar` → 下一词 → 答 `subversive`
+→ 下一词进入组末拼写 → 立刻以 **10ms 间隔连打 50 个键**（`Input.dispatchKeyEvent`）。
+
+- **修前**：输入事件时间戳相对进入拼写出现 **294–761ms 空洞**，30+ 个键挤在几十毫秒内一次冒出；
+  16ms 采样定时器出现 430ms 空洞；CPU profile 命中 `compactSentenceTexts` / `HybridVocabRepo.save`。
+- **修后**（同机同流程）：50 键 8→495ms 全部落进输入框，**最大间隔 17ms、>50ms 间隔 0 个**，
+  打字期间无长任务；自动保存串行成功（`PUT /api/store/vocab` 200，28.3MB Blob），无 409。
+- 排查中踩到并记录的两个坑：
+  - `new Response(stream).blob()` 的 `ReadableStream.pull` 在微任务里连续跑，会把 `TextEncoder.encode`
+    连成 ~500ms 主线程阻塞 —— 改为分片 `encode` + `new Blob(parts)`（15ms）；
+  - `MessageChannel` 连续 post 会饿死定时器（采样出现 693ms 空洞）—— 改用
+    `scheduler.yield()` / `scheduler.postTask('background')`，兜底 `setTimeout(0)`。
+
+### 三、本轮已改 / 提交（全部已 push 到 `origin/main`）
+
+- `36404fa fix: 多文件导入文章共用同一时间戳，目录排序稳定`
+  - 修门禁里一个不相关的毫秒跨帧 flake（`useArticleImport` 批内每篇各取 `new Date()`）。
+- `e6b12a6 perf: 词库整库落盘分片异步化，修拼写输入卡顿`
+  - `src/core/vocab/sentenceTexts.ts`：新增 `compactSentenceTextsAsync`（结果与同步版逐例相等，
+    4ms 预算分片让出主线程）；
+  - `src/adapters/vocabPayload.ts`（新增）：分片 JSON 序列化 + 64KB 分片 UTF-8 编码 + `Blob`；
+  - `src/adapters/vocabRepo.ts` / `src/core/ports.ts`：
+    - `PUT /vocab` 改传 Blob（fetch 同步开销 140ms → 1–2ms）；
+    - `IdbVocabRepo.saveSerialized(blob, { count })` 直接把整库 JSON Blob 存 IndexedDB，
+      快照格式 `{ value, count }`（兼容旧对象格式和旧快照）；
+    - `HybridVocabRepo.load` 先 `isDirty()` 再决定是否解析本地 Blob，在线加载不白读 26MB；
+  - 测试：`sentenceTexts.test.ts` 新增异步一致性/让出用例、`vocabPayload.test.ts` 新增、
+    `vocabRepo.idb.test.ts` 新增 Blob 读写/快照用例、`vocabRepo.hybrid.test.ts` 适配 Blob body；
+  - 文档：`docs/PERF-NOTES.md` §27、`docs/STORAGE.md`、`docs/TESTING.md` #92。
+- `8d3f257 docs: 补充拼写卡顿复盘与词库增量落盘根治方案`
+  - 在 §27 里补充「为什么没早发现」与 5 条后续方案（增量保存、按 item 缓存、Worker 前提、
+    输入期间延后落盘只能当保险丝、压缩/流式上传的局限）。
+
+### 四、验证与服务状态（交接时）
+
+- `npm run gates`：**390 个测试文件通过，3355 passed / 5 skipped**；tsc、server typecheck、
+  上帝文件/hook/架构 R1–R10、vocab-sense、ESLint 全绿。
+- 最新构建：`dist/index.html` 引用 `assets/index-Br3r3hzv.js`。
+- 5173 已用新生产代码重启（交接时 PID `155807`），`GET /api/store/status` 正常，
+  `GET /reader` 返回同一 `assets/index-Br3r3hzv.js`；用户需要刷新旧标签页。
+  - 注意：停止脚本检查时发现服务当时已不在运行，随后重新 `./启动服务.sh` 拉起。
+- 隔离测试用的 5190 服务与临时 Chrome 已停掉；`/tmp/opencode/*.mjs` 是临时 CDP 脚本，不在仓库。
+- **回滚注意**：SQLite schema 本轮未变（仍 v17）；但新版写出的 IndexedDB 词库记录是 **Blob**，
+  旧前端代码只认对象格式，降级前若要保留离线兜底需注意兼容（正常走 SQLite 不受影响）。
+
+### 五、这轮只是止血：真正的根治方案（下次优先）
+
+当前方案保留了原有整库协议，只是把主线程同步全量序列化拆成异步分片；**每次评分仍上传 28MB、
+服务端仍要解析/写入约 1.4–1.9 秒**。下次建议按下面顺序推进：
+
+1. **首选根治：增量保存 + 服务端规范化/按 item 存储（推荐先做）**
+   - 协议：新增 `PATCH /api/store/vocab/delta`（或 `POST /vocab/patch`）：
+     请求带 `baseUpdatedAt`（或 `X-Vocab-Base`）+ 变更条目，例如
+     `{ upserts: VocabItem[], removes: string[], articleEntries?: ... }`；
+     如果一次操作改了多种字段（导入/自动补全/批量编辑），继续走现有整库 PUT，不强行拆分。
+   - 服务端（关键：不能只在客户端省流量，否则服务端仍 parse/stringify 26MB）：
+     - 现状 `server/sqliteStore.ts` 的 `vocab` 表是单行 `payload TEXT`（压缩存），
+       `saveVocab` 里 `JSON.stringify(lib)` + `rebuildVocabProjection`；派生表 `words` 等已存在。
+     - 推荐把词库主存拆成 `vocab_items(id PK, payload TEXT, updated_at)` +
+       `vocab_article_entries` / `vocab_sentence_texts` / `vocab_tombstones` / `vocab_meta`
+       （或至少把 items 按 id 存储），`GET /vocab` 仍组装完整 `VocabLibrary` 返回；
+       单条 delta 只 UPDATE 一行 + 增量 `rebuildVocabProjection`（已有增量参数 `prevLib`，
+       可进一步改成按单个 item 更新，避免每次把 `prevLib/nextLib` 全量 `JSON.stringify` 比较）。
+     - schema 升到 v18（迁移前自动备份，参考 `docs/STORAGE.md` / `sqliteMigrations.ts`）；
+       `GET /api/store/db`、`/export`、`vocab_snapshots`、手机同步/备份仍要工作：
+       快照可改为「周期性整库快照 + 增量 op 日志」或只在显式导出/定时拍整库。
+     - 冲突：`baseUpdatedAt` 不匹配返回 409；客户端 `mergeLibrariesForSync` 合并后重新提交
+       delta 或退回整库 PUT；学习评分连续操作已有串行队列，delta 天然按序。
+   - 客户端：
+     - `VocabRepoPort` 增加可选 `saveDelta?(delta)`（或让 `save` 接受变更集）；
+       `vocabSaver`/`useStudyGrading` 从当前“传整库”改为传 `{ items: [changedItem] }`；
+       `recordUnknown`/`recordLearnPass`/拼写 miss 等目前大多只改一个 item；
+     - 本地 IndexedDB 镜像改成按 item 写（`library` 不再每次全量 Blob 写），快照按周期；
+       离线时仍落 delta/整库兜底；
+     - 保留本轮的 `serializeVocabPayload` 给整库 PUT（导入/备份/迁移/冲突合并用）。
+   - 验收：单次评分请求体 KB 级、主线程无 26MB 序列化/structuredClone、IndexedDB 只写一条；
+     delta 与整库 PUT 结果一致（契约测试）、409 合并、离线转在线、导出/备份/快照恢复、
+     手机同步与 schema v18 迁移全部有测试；CDP 复跑「评分后立刻连打 50 键」。
+2. **中期低风险方案：按 item 缓存序列化片段（不改协议）**
+   - 评分只新增/改一个 item，其他 item 引用不变；用 `WeakMap` 按 item 缓存 compact 后的 JSON /
+     UTF-8 片段，保存只重编码变化项；`new Blob(parts)` 拼装（Blob 构造 ~15ms）。
+   - 仍需服务端接收整库（上传/落库耗时保留），但客户端 CPU 可从 ~700ms 降到几十 ms。
+3. **Worker 方案的前置条件**
+   - 不要把 26MB 对象直接 `postMessage` 给 Worker：实测 `structuredClone` 946ms 主线程，
+     反而更卡；要配合增量 patch 或转移紧凑字节（Uint8Array/Blob）才有意义。
+4. **只做输入期间延后 flush 不建议当主方案**
+   - 可做保险丝（输入聚焦/最近按键期间推迟，blur/退出/空闲再写），但进程崩溃/强杀有丢失风险，
+     不能替代增量保存。
+5. **压缩/流式上传只是辅助**
+   - gzip/br 减小网络体，服务端仍要解压/解析；增量保存后更不必优先做。
+
+### 六、下次开工建议顺序
+
+1. `git pull`（已含本轮 3 个 commit，最新 handoff 文档也在此提交中）。
+2. 先读：`docs/PERF-NOTES.md` §27、`docs/TESTING.md` #92、`docs/STORAGE.md` 新镜像说明、
+   本文件。
+3. 若要根治：先定 delta 协议 + schema v18 方案（建议先写一份短设计/迁移清单再动代码），
+   先做服务端表/契约测试，再接客户端 `saveDelta` 与 IndexedDB 按 item 镜像，最后删整库自动保存路径
+   （保留导入/备份整库入口）。每一步单独 commit + `npm run gates`。
+4. 回归验证：重跑 CDP「进入组末拼写立刻 50 键」，并观察 PUT 体大小/服务端耗时是否降到 KB 级；
+   再用真实 5173 刷新验证（开发用 5174）。
+5. 如暂不做增量，至少把本轮异步整库保存保留，并考虑加一条大词库保存预算测试；不要再把全量
+   `compactSentenceTexts` / `JSON.stringify` 放回主线程同步路径。
+
+---
 
 ## 2026-12-04（第三轮：两条索引都补齐成「不回表」）
 
