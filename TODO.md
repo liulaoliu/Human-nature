@@ -100,9 +100,11 @@
 
 ### T6. 词库每次评分都整库落盘（26.7MB；2026-12-25 已触发，代码已落地）
 
-> 状态：**代码/测试/文档已落地（2026-12-25）** —— 服务端 v18 规范化 + delta（`179f302`）+
-> 客户端 delta/op log/R-8（见 `docs/reviews/2026-12-25-vocab-persist.md` §六）。
-> 真实 `data/xueba.db` 仍是 v17，5173 重启触发迁移待用户确认后做。下方为原始问题记录。
+> 状态：**已完成（2026-12-25）** —— 服务端 v18 规范化 + delta（`179f302`）、客户端 delta/op log/R-8
+> （`15665fd`）、滚动兼容（`9860bb1`）、真实 gzip payload 迁移修复（`5a8b684`）；
+> 真实 `data/xueba.db` 已迁移到 v18（15,936 items，迁移前备份在 `data/backups/`），
+> 5173 已重启并验证 health v18 / meta / ETag 304。剩余仅人工浏览器验证与用户词感数据修复。
+> 下方为原始问题记录。
 
 - **现状**：评分/编辑走 `vocabSaver.persist` → `HybridVocabRepo.save` → 整库
   `compactSentenceTexts` + JSON 序列化 + `PUT /api/store/vocab`，服务端

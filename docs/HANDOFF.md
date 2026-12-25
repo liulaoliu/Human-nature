@@ -4,9 +4,11 @@
 
 ## 2026-12-25（T6 根治：服务端 v18 + 客户端 delta/op log + R-8）
 
-> 状态：**代码、测试、文档已提交**；`data/xueba.db` 仍是 v17，**5173 常驻服务尚未重启**。
-> 重启生产服务会在真实库上执行 v17→v18 迁移（自动先备份），需用户确认后再做；
-> 真实库的 `thrill` / `poor-me` / 空卡问题也未动。旧 `docs/reviews/2026-12-25-vocab-persist.md`
+> 状态：**代码、测试、文档已提交，真实 `data/xueba.db` 已迁移到 v18 并重启 5173 验证通过**。
+> 迁移前自动备份：`data/backups/xueba-v17-2026-12-25T11-47-07-203Z.db`（已验证）；
+> 迁移把 15,936 items / 19,488 articleEntries / 5,033 sentenceTexts / 25 tombstones / 5 snapshots
+> 迁入规范化表，`updatedAt` 保留为 `2026-12-25T10:35:15.496Z`，旧 `vocab` 行仍留作排错。
+> 真实库的 `thrill` / `poor-me` / 空卡数据问题**未动**。旧 `docs/reviews/2026-12-25-vocab-persist.md`
 > 的 R-1～R-8 代码项全部落地（逐条见该报告 §六）。
 
 ### 已完成主题（按提交顺序）
@@ -23,18 +25,24 @@
   IndexedDB v4 新增 `oplog` + `vocab:server-rev`；`HybridVocabRepo` 常规保存走 PATCH delta +
   本地追加 op，409 复用整库合并、离线/镜像失败本地兜底；R-8 本机干净且 revision 一致时只查
   `/vocab/meta` 跳过整库 GET；`vocabRepo.ts` 的 Idb/Memory 实现拆到 `vocabRepoIdb.ts` 保持门禁线下。
-- 滚动发布兼容（紧随其后的小提交）：PATCH 遇到有 HTTP status 的错误（旧服务端 404/405 等）
-  回退整库 PUT，不误判离线；`StoreUnavailableError` 增可选 `status`；dist 已重建，5173 旧 v17
-  服务下新前端仍能正常保存（不会用 delta PATCH 打空）。
+- `9860bb1` 滚动发布兼容：PATCH 遇到有 HTTP status 的错误（旧服务端 404/405 等）回退整库 PUT，
+  不误判离线；`StoreUnavailableError` 增可选 `status`。
+- `5a8b684` 迁移修复：真实 v17 的 `vocab.payload` 是 gzip BLOB，`migrateLegacyVocabToNormalized`
+  第一版按明文解析导致 `openStore` 失败；改为 TEXT / `Uint8Array` 分支解压，迁移测试也改用
+  `gzipSync` 写入真实形态。
 
 ### 验证
 
-- 客户端定向：`src/core/vocab/delta.test.ts`（5）、`delta.contract.test.ts`（1）、
-  `vocabRepo.idb.test.ts`（12）、`vocabRepo.hybrid.test.ts`（含新增 delta/meta/离线/回退用例）全过。
-- 服务端：`server/vocabDelta.test.ts`（7）、`server/server.test.ts` 等通过。
+- 全量测试（迁移修复前）：393 个文件 / 3394 passed / 5 skipped；迁移修复后 `gates:server`
+  **25 个文件 / 215 passed**（含 `vocabDelta.test.ts` 7 条 gzip BLOB 迁移用例）。
 - 静态：`tsc -b`、`tsc -p tsconfig.server.json`、上帝文件 / hook / 架构 R1–R10、ESLint 通过。
-- **未完成/待确认**：真实 5173 重启与 v18 迁移；真实库词感数据体检修复（`thrill` 等）；
-  全量 `npm run gates` 仍会被 `check_vocab_sense` 扫真实库坏数据拦下。
+- 生产验证（2026-12-25 19:47）：`GET /api/store/health` → `version:18`；
+  `GET /vocab/meta` → `updatedAt=2026-12-25T10:35:15.496Z, count=15936`；
+  `GET /vocab` 200（25.4MB）/ ETag `"vocab-2026-12-25T10:35:15.496Z-15936"` / 条件请求 304；
+  `/api/store/books`、`/articles/meta` 200；`/reader` 引用 `assets/index-USDN2qJW.js`。
+- **未完成/待确认**：真实浏览器交互验证（评分请求体 KB 级、离线恢复、CDP 连打）；
+  真实库词感数据修复（`thrill` / `poor-me` / 空卡，需另确认）；全量 `npm run gates` 仍会被
+  `check_vocab_sense` 扫真实库坏数据拦下。
 
 ## 2026-12-25（背单词拼写输入卡顿：止血 + 根治方案交接，历史记录）
 

@@ -77,9 +77,9 @@
 
 ## 六、修复记录（2026-12-25）
 
-> 代码项 R-1～R-8 已全部按主题提交并补测试；真实 `data/xueba.db` 的 v17→v18 迁移、
-> 5173 重启验证、以及真实库词感数据修复（`thrill` / `poor-me` / 空卡）**尚未执行**，
-> 需用户确认备份后处理（见 §五）。
+> 代码项 R-1～R-8 已全部按主题提交并补测试；真实 `data/xueba.db` 已在确认后迁移到 v18
+> （迁移前备份 `data/backups/xueba-v17-2026-12-25T11-47-07-203Z.db`，health v18 / meta / ETag 304
+> 已验证）。真实库词感数据修复（`thrill` / `poor-me` / 空卡）仍未执行，需另行确认。
 
 | 条目 | 状态 | 提交 / 改动 |
 |---|---|---|
@@ -97,6 +97,12 @@
 网络不可达 / 超时才走离线 delta 兜底。这样前端先发布而 5173 仍跑 v17 时也能正常保存，
 不会把 404 误判成离线。
 
+**真实迁移踩坑（`5a8b684`）**：v17 的 `vocab.payload` 是 gzip BLOB，迁移第一版按明文 TEXT
+解析导致真实库 `openStore` 失败、health 报 SQLite 不可用；已改为 TEXT / `Uint8Array` 分支解压，
+测试也改成 `gzipSync` 写入。真实迁移后核对：15,936 items / 19,488 articleEntries /
+5,033 sentenceTexts / 25 tombstones / 5 snapshots，`updatedAt` 保持
+`2026-12-25T10:35:15.496Z`。
+
 ### 新增测试锚点
 
 - `src/core/vocab/delta.test.ts`：diff/apply、顺序与可选字段 presence、未知顶层字段、阈值。
@@ -109,6 +115,10 @@
 
 ### 留给人工 / 后续
 
-- [ ] 确认备份后在真实环境重启 5173，触发 `data/xueba.db` v17→v18 迁移并验证 health v18、meta、ETag。
+- [x] 确认备份后在真实环境重启 5173，触发 `data/xueba.db` v17→v18 迁移并验证 health v18、meta、ETag。
+  - 2026-12-25 19:47 完成：迁移前备份 `data/backups/xueba-v17-2026-12-25T11-47-07-203Z.db`；
+    `/health` v18，`/vocab/meta` count=15936，`/vocab` ETag 条件请求 304，`/books` / `/articles/meta` 200。
 - [ ] 真实浏览器测一次评分保存请求体为 KB 级、离线评分→恢复在线合并、旧标签页刷新。
+  - 新前端 `assets/index-USDN2qJW.js` 已由 5173 提供；自动化已覆盖 delta/op log/回退路径，
+    仍建议在浏览器里做一次真实评分与离线恢复的交互确认。
 - [ ] 处理真实库 `thrill` 矛盾 / `poor-me` / 54 张空卡（先备份，再考虑 `audit-vocab.mjs --fix`）。
