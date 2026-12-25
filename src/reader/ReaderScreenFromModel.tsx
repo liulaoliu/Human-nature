@@ -42,7 +42,7 @@ export interface ReaderAppModel {
 
   ttsAccents: ReaderScreenProps['ttsAccents']
   ttsState: ReaderScreenProps['ttsState']
-  studyGrandSeconds: number
+  studyBaseSeconds: number
   articleQuizCount: number
   todayKey: string
   flash: ReaderScreenProps['flash']
@@ -118,7 +118,7 @@ export function toReaderScreenProps(app: ReaderAppModel): ReaderScreenProps {
     ttsAccents: app.ttsAccents,
     ttsState: app.ttsState,
 
-    studyGrandSeconds: app.studyGrandSeconds,
+    studyBaseSeconds: app.studyBaseSeconds,
     articleQuizCount: app.articleQuizCount,
     statsOpen: panels.statsOpen,
     setStatsOpen: panels.setStatsOpen,

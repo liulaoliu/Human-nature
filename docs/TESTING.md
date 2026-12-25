@@ -364,6 +364,7 @@
 | **背单词 · 普通复习轮的重学提示**（2026-12-01 新增） | 让一个词进重学（拼错 / 答「忘记了」）→ 回「复习」开一轮普通队列（不是「重练忘记的」）→ 看卡片上方；再把这个重学词连答两次「认识」 | 出现一句「♻️ 本轮有 N 个词在重学 · 还剩 M 个 · 答对两次才退出重学」；**没有进度条**；数字是**实时**的——连答两次认识退出重学后，N 和 M 跟着变小（不是冻结值）；整轮点「重练忘记的」进入 `retrying` 队列时，这句让位给带「还剩」的进度条，两者不同时出现 |
 | **速读 · 复读**（2026-11-22 新增） | 速读顶栏点「🎧 复读」→ 右侧控制列播放标准音 / 调语速 / 循环 → 点录音读一句 → 回放 → 再录一次同一句 → 开连续跟读走一整句（含句中停顿） | 打开后计时与「读本句」让位，译文与语言点常显；录音读完静音约 2.5 秒自动停；**重录后回放的是新录音**（时长/时间跟着变）；连续跟读回放完自动下一句；关闭复读后速读恢复原样；刷新回到速读（复读默认关） |
 | **听说写 · 一轮闭环**（2026-10-30 新增） | 听写（故意漏写几个词）→ 理解题 → 仿写第一稿与第二稿 → 语言点显示 → 写作历史翻到第 2 页 | 漏写词被标出且能加入待选；理解题判分正确、按篇保存；第二稿能带上一轮问题重练；语言点三处（正文/速读/日志）一致；历史「显示更多」翻页不卡、刷新后仍在 |
+| **手机同步 · 局域网单向拉取**（2026-12-21 新增） | 电脑连手机热点 → 启动常驻服务（`启动服务.cmd`）→ 网页侧栏展开「手机同步（同一热点 / Wi-Fi）」看地址和配对码（或 `npm run lan:info` / `同步信息.cmd`）→ 手机「设置 → 备份 → 从电脑同步」填地址 + 配对码拉取；再试填错配对码 / 停服务 / 手机先产生一条新记录后再拉；切热点后点面板「刷新」确认地址更新 | 正确时电脑的词库 / 文章 / 学习记录合并进手机，手机原有记录保留，电脑库不被改；错配对码提示「配对码不对」；停服务提示连不上电脑；同一内容重复拉提示没有新变化；面板显示真实 Wi-Fi 网卡与虚拟网卡名，换网络后刷新能看到新 IP；Windows 防火墙未放行时手机连不上；主服务 5173 仍只监听 127.0.0.1 |
 
 ## 五、已经就绪的层 / 还差什么
 
@@ -1042,4 +1043,28 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     别忘旧音频缓存：服务端 Kokoro 缓存 key 要带 `LOCAL_TTS_CACHE_VERSION`（`tools/tts-core.mjs`），
     前端 `/api/tts` URL 带 `TTS_AUDIO_REV`（`src/adapters/ttsCache.ts`，两处同步 +1），响应头对本地
     wav 返回 `Cache-Control: no-store`；否则磁盘旧 wav 或浏览器 7 天缓存会继续放旧的金属声。
+
+90. **手机同步测试里 `http.Response('中文…', 200)` 会用 latin1 编码抛错**（2026-12-21）。
+    `package:http` 的 `Response(String body, ...)` 默认按 latin1 编码 body，碰到中文直接抛
+    `ArgumentError`；在 `MockClient` 回调里抛出去会被 `BackupSyncClient` 的「连不上电脑」
+    兜底 catch 吞成人话，测试报错指向错误分支，很容易查歪。造带中文的假响应一律用
+    `http.Response.bytes(utf8.encode(body), 200)`（或显式 `headers: {'content-type': ...; charset=utf-8'}`），
+    别拿 `Response(String)` 赌字符集。
+
+91. **不要以为 CDP 需要「安装」，也不要以为「没监听 = 没有浏览器」**（2026-12-25）。
+    本机 Chrome/Edge 一直装着；CDP 不是一个包，只是 Chrome 的一个调试端口。起法：
+    `chrome.exe --remote-debugging-port=9223 --user-data-dir=<临时profile> --headless=new --no-first-run
+    --disable-gpu`，然后 `http://127.0.0.1:9223/json/list` 找 `type: 'page'` 的 target，
+    用它的 `webSocketDebuggerUrl` 走 CDP（Node 原生 WebSocket 即可，无需 npm 包）。
+    `GET http://127.0.0.1:9223/json/version` 能连上就说明端口活着。
+    探针套路：先 `Page.navigate` 到 5173（生产服务读 `dist/`，**每次改完代码必须重新 `npm run build`**，
+    否则测的还是旧包），再 `Runtime.evaluate` 注入 `PerformanceObserver({entryTypes:['longtask']})`
+    + rAF 帧间隔记录，用 `Performance.getMetrics` 前后相减取 `TaskDuration` / `ScriptDuration` /
+    `LayoutDuration` / `RecalcStyleCount`。
+    **对比前后必须同机同 profile 各跑一遍**，且先重启/刷新页面避免旧 bundle 缓存
+    （dist 的 content hash 变了就自然换文件）。实测口径参考 `docs/PERF-NOTES.md` §26：
+    静止 5s 的 `ScriptDuration` 比输入瞬间更能暴露「根级 setState 每秒重画整页」这类问题
+    ——它不打字也在烧 CPU，是这类回归唯一稳定的量化指标。
+    另：`--headless=new` 的 Chrome 在有真实窗口时也可用，不会顶掉你的桌面浏览器；
+    用完记得关掉，别常驻占资源。
 

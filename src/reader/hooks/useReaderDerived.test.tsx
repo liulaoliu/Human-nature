@@ -52,7 +52,6 @@ const input = (over: Partial<ReaderDerivedInput> = {}): ReaderDerivedInput => ({
   items: [],
   sessions: [],
   studyDays: [],
-  studyUnflushed: 0,
   todayKey: '2026-10-20',
   writingHistory: [],
   saved: [],
@@ -64,7 +63,7 @@ const input = (over: Partial<ReaderDerivedInput> = {}): ReaderDerivedInput => ({
 })
 
 describe('useReaderDerived 汇总', () => {
-  it('选词会话累计 + 背词累计 / 今日 / 未落盘叠加', () => {
+  it('选词会话累计 + 背词累计 / 今日', () => {
     const { result } = renderHook(() =>
       useReaderDerived(
         input({
@@ -76,14 +75,12 @@ describe('useReaderDerived 汇总', () => {
             { day: '2026-10-19', seconds: 40, cards: 2 },
             { day: '2026-10-20', seconds: 60, cards: 5 },
           ],
-          studyUnflushed: 15,
         }),
       ),
     )
     expect(result.current.totals).toEqual({ seconds: 150, picked: 5 })
     expect(result.current.studyStats).toEqual({ totalSeconds: 100, totalCards: 7, todaySeconds: 60 })
     expect(result.current.todayCards).toBe(5)
-    expect(result.current.studyGrandSeconds).toBe(115)
     expect(result.current.dayStats).toEqual({ todayPicked: 3, streak: 2 })
     expect(result.current.last7).toHaveLength(7)
     expect(result.current.last7[6]).toMatchObject({ key: '2026-10-20', picked: 3 })

@@ -579,6 +579,39 @@ CREATE INDEX IF NOT EXISTS idx_lang_points_article_sentence ON lang_points(
 
 ---
 
+## 26. 背单词秒表每秒把整棵阅读页重画一遍（2026-12-25）
+
+- **症状**：背单词拼写输入还是偶尔发滞——比 #13 的「每敲一个字重画整页」轻得多，
+  但打字时每秒都有一拍迟顿，像被谁按了一下。
+- **根因**：两只计时表（`cardSeconds` / `liveSeconds`）是 `useStudyTimers` 里的 `useState`，
+  挂在 `useStudyTimers` → `useStudySession` → `useSessionServices` → `ReaderApp` 根部。
+  每秒两次 `setState` 都会让 `ReaderApp` 重渲染，阅读页没有 `React.memo` 兜底，
+  正文、右侧栏、工具条全都跟着重画——**即使没在输入、只是停在卡片上也在跳**。
+  另外 `useStudySession` 每次渲染都重算 `studyCardView`（`library.items.find`）和
+  `relearnProgress`（每次重建整库 `Map`），`canQuizMeaning` 每次重建全库释义 `Set`，
+  进一步放大了这次每秒重渲染的代价。
+- **修法**：秒表搬出 React state，做成 `src/reader/studyTimerStore.ts` 的外部 store
+  （`subscribe` / `getSnapshot` / `tick` / `resetCard` / `resetRound` / `markFlushed`）；
+  `useStudyTimers` 只负责 interval 与落盘，返回 `{ timers }`。
+  只有真正显示秒数的叶子通过 `useSyncExternalStore` 订阅：
+  - `StudyPanelFromModel` 订阅整个快照，把 `cardSeconds/liveSeconds/grandSeconds` 喂给模型；
+  - `useStudyAnswering` 只订阅「是否超时」这一个布尔（`rawTimedOut = …`），
+    秒数跳变不触发它重渲染。
+  累计时长拆成「已落盘 `baseGrandSeconds`（ReaderApp 派生）+ 未落盘 `unflushedSeconds`（面板订阅）」。
+  `relearnProgress` / `studyCardView` 加 `useMemo`，`canLearnQuiz` 加 `useMemo`。
+- **教训**：**每秒跳动的状态不要放渲染树顶端**，与 #13 同一条：根组件的任何 `useState`
+  都是整棵子树的成本；秒表用外部 store + 叶子订阅，而不是把整个页面跟着秒针走。
+- 口径未变：换卡单卡归零、换轮两只表清零、暂停（卡内编辑）两只表都停、每 15s 落盘、
+  暂停/退出补余数——`useStudyTimers.test.tsx` 与 `studyTimerStore.test.ts` 钉住。
+- **CDP 实测（Chrome 159 headless，9223 端口，`/reader/p/study`，同机同 profile）**：
+  静止 5 秒（不输入，就在卡片上）时旧构建 `TaskDuration` 150.7ms / `ScriptDuration` 100ms
+  → 新构建 54.3ms / 9.7ms，`RecalcStyleCount` 1 → 0。
+  连打 60 个键（50ms 间隔，跨 >3 个秒表 tick）时 `ScriptDuration` 134.6ms → 43.1ms，
+  按键到两帧延迟 p95 37.2ms → 36.1ms、max 47.2ms → 38.6ms，长任务均 0。
+  → 秒表不再驱动整页重渲染；按键延迟的大头不在秒表，而在输入本身（见 #13）。
+
+---
+
 ## 一句话总结
 
 > **交互热路径上，绝不允许出现随「词库规模 × 文档规模」增长的计算；派生计算要分层（随文档变 / 随词库变），大集合先索引成 `Set`/`Map`；重资产走静态服务，不进 bundle。**

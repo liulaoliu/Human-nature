@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { render } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import SessionHost, { type SessionHostProps } from './SessionHost'
+import { createStudyTimerStore } from './studyTimerStore'
 
 vi.mock('./panels/StudyPanel', () => ({ default: () => <div>study-panel</div> }))
 vi.mock('./panels/QuizSetupPanel', () => ({ default: () => <div>quiz-setup</div> }))
@@ -33,7 +34,7 @@ function props(over: Partial<SessionHostProps> = {}): SessionHostProps {
     playDictItem: vi.fn(),
     study: {
       api: { queue: null } as never,
-      grandSeconds: 0,
+      baseGrandSeconds: 0,
       newLimit: 20,
       newToday: 0,
       onNewLimitChange: vi.fn(),
@@ -77,7 +78,7 @@ describe('SessionHost', () => {
     const { container } = render(
       <SessionHost
         {...props({
-          study: { ...props().study, api: { queue: [{ id: 'w1' }] } as never },
+          study: { ...props().study, api: { queue: [{ id: 'w1' }], timers: createStudyTimerStore() } as never },
           quick: { queue: [{ id: 'w1' }], index: 0 } as never,
           dict: { queue: [{ id: 'd1' }], roundInfo: { grand: 0, offset: 0 } } as never,
           listening: { ...props().listening, api: { open: true, quiz: { questions: [] } } as never },
@@ -109,7 +110,7 @@ describe('SessionHost', () => {
     const { container } = render(
       <SessionHost
         {...props({
-          study: { ...props().study, api: { queue: [{ id: 'w1' }] } as never },
+          study: { ...props().study, api: { queue: [{ id: 'w1' }], timers: createStudyTimerStore() } as never },
           quiz: { setupOpen: false, queue: [{}], index: 1, poolSizes: { unmastered: 0 } } as never,
         })}
       />,

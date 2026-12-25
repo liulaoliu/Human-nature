@@ -35,8 +35,8 @@ export interface SessionHostProps {
   playDictItem: (item: { text: string; src?: string; sw?: number; ew?: number }) => void
   study: {
     api: ReturnType<typeof useStudySession>
-    /** 本会话累计时长 = 已落盘 + 未落盘。 */
-    grandSeconds: number
+    /** 已落盘的累计时长（未落盘部分由面板订阅计时 store 实时叠加）。 */
+    baseGrandSeconds: number
     newLimit: number
     newToday: number
     onNewLimitChange: (n: number) => void

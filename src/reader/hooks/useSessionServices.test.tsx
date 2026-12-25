@@ -5,7 +5,7 @@ import { sentenceFixture, vocabItem } from '../../core/testFixtures'
 import { useSessionServices } from './useSessionServices'
 
 const mocks = vi.hoisted(() => ({
-  study: { queue: [], pool: [], unflushedSeconds: 0, start: vi.fn(), close: vi.fn() },
+  study: { queue: [], pool: [], start: vi.fn(), close: vi.fn() },
   quiz: {
     setScope: vi.fn(),
     setLoopWrong: vi.fn(),

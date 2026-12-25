@@ -24,8 +24,6 @@ export interface ReaderDerivedInput {
   sessions: PickSession[]
   /** 背单词按天累计 */
   studyDays: StudyDay[]
-  /** 本轮还没落盘的背词秒数（显示时叠加，不写回） */
-  studyUnflushed: number
   /** 逻辑「今天」（`core/activity.ts` 的 `dayKeyLocal`） */
   todayKey: string
   /** 仿写历史 */
@@ -54,7 +52,6 @@ export function useReaderDerived(input: ReaderDerivedInput) {
     items,
     sessions,
     studyDays,
-    studyUnflushed,
     todayKey,
     writingHistory,
     saved,
@@ -139,7 +136,6 @@ export function useReaderDerived(input: ReaderDerivedInput) {
   const studyTotalSeconds = studyStats.totalSeconds
   const studyTotalCards = studyStats.totalCards
   const studyTodaySeconds = studyStats.todaySeconds
-  const studyGrandSeconds = studyTotalSeconds + studyUnflushed
 
   return {
     totals,
@@ -147,7 +143,6 @@ export function useReaderDerived(input: ReaderDerivedInput) {
     studyTotalSeconds,
     studyTotalCards,
     studyTodaySeconds,
-    studyGrandSeconds,
     todayCards,
     todayWrites,
     dayStats,

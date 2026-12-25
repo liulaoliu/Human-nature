@@ -847,6 +847,37 @@ D 老师的音频是按句子文本现生成的，`sentence` 天然就是块，�
 5. 补测试时特别注意两类容易写错的断言：**已缓存的不再请求**（不是「又请求了一次不带参数」）、
    **ref 要稳定**（见 §三·九 的 hook 测试坑）。
 
+## 三·十三、手机同步：独立端口 + 只读备份接口（2026-12-21）
+
+手机端（`I:\Examples\dlaoshi_app`）要拉电脑的存档，但主服务 5173 只监听 `127.0.0.1`
+且挂着一整套无登录态的 `/api/store/*`，**不能把它绑到 `0.0.0.0`**。所以同一个 `appServer.ts`
+进程里另起一个独立监听（默认 `5180`），只暴露一个只读接口：
+
+- `server/phoneBackup.ts`：`buildPhoneBackup(store, exportedAt)` 把 SQLite 里的数据拼成
+  **Web / 手机备份格式**（`library` + `articles` + 16 个学习记录顶层键，`studyDays → studyStats`、
+  `sessions → stats` 沿用历史键名）。不是 `store.exportAll()` 的 `xueba-sqlite-export` 格式。
+  浏览器 localStorage 的 `readGoal` / `goalMemo` / `productionDraft` 不在 SQLite，不写（缺省合法）。
+- `server/lanSync.ts`：`createLanSyncHandler` / `startLanSyncServer`。路由只认
+  `GET /phone/backup`，必须带 `X-Sync-Token`（sha256 + `timingSafeEqual` 防时序），否则 401；
+  非 GET 405、其它路径 404；`Cache-Control: no-store`、`nosniff`；按 `Accept-Encoding: gzip`
+  压缩（大库 30MB+ 走热点值得压）；**不发 CORS 头**（浏览器网页读不到，手机原生客户端不需要）。
+  `exportedAt` 取数据库（含 `-wal`）最后修改时间而不是请求时刻：数据没变时整份 JSON 逐字节一致，
+  手机端 `BackupService.merge` 按文本指纹直接跳过，不会每次拉取都把 33MB 重新解析合并一遍。
+  配对码 6 位数字自动生成，存数据库同目录 `data/lan-sync-token.txt`（被 gitignore）；环境变量
+  `XUEBA_LAN_TOKEN` 可覆盖；`XUEBA_LAN_PORT` 改端口；`XUEBA_LAN_SYNC=0` 关闭同步监听。
+- `server/lanInfo.ts`：`npm run lan:info` / `同步信息.cmd` 打印网卡 IPv4 地址 + 端口 + 配对码，
+  常驻服务后台静默启动时用户靠它配对（与 appServer 共用 `lanSync.ts` 的解析逻辑）。
+- 网页界面：主服务同源 `GET /api/lan-sync`（仅本机 + `allowLocalRequest` 防跨站，含配对码）把
+  `lanSyncState` + 当前网卡拼成 `{ enabled, running, port, token, error, addresses: [{ name, url }] }`；
+  侧栏 `PhoneSyncInfo.tsx` 折叠区展开时拉取并显示地址 / 网卡名 / 配对码，带刷新按钮。地址每次现取
+  `lanAddressEntries()`，换热点 / Wi-Fi 后 DHCP 换 IP 刷新即可看到最新值。响应在前端先过
+  `core/lanSyncInfo.ts` 的 `parseLanSyncResponse` 守卫（坏地址丢弃）。
+- 同步监听起不来（端口被占等）只打 `[lan-sync]` 日志，**不影响主服务**；`5173` 绑定保持
+  `127.0.0.1` 不变。
+- 测试：`server/lanSync.test.ts` 用临时 SQLite + 真实端口起服务，覆盖 401 不泄露内容、200 载荷
+  键名与数据、gzip、405/404、配对码落盘复用、地址过滤、SQLite 打不开 503。手机侧契约
+  （`/phone/backup` 路径、`X-Sync-Token` 头、备份键名）由 App 仓库的测试守着；两边改口径要一起改。
+
 ## 四、有意为之的例外（别当违规修）
 
 - **单词和语言点共用一份词库存储**（`VocabItem.kind` 区分）。

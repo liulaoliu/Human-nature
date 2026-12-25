@@ -221,6 +221,17 @@
 }
 .backup-health.due, .backup-health.never { color: #e0a24a; }
 .backup-health a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+/* 手机同步配对信息（折叠在侧栏备份区）：地址 / 配对码 / 刷新 */
+.phone-sync { margin: -4px 0 14px; font-size: 12px; color: var(--dim); }
+.phone-sync summary { cursor: pointer; user-select: none; }
+.phone-sync-body { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.phone-sync-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.phone-sync-row code { color: var(--fg); font-size: 12px; word-break: break-all; }
+.phone-sync-row strong { color: var(--fg); font-size: 14px; letter-spacing: 1px; }
+.phone-sync-row button { padding: 1px 7px; font-size: 12px; }
+.phone-sync-msg { color: #e0a24a; }
+.phone-sync-actions { margin-top: 2px; }
+.phone-sync-actions button { padding: 2px 9px; font-size: 12px; }
 .snap-box { margin: -4px 0 14px; font-size: 12px; color: var(--dim); }
 .snap-box summary { cursor: pointer; user-select: none; }
 .snap-body { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }

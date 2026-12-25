@@ -6,6 +6,7 @@ import type { StudyMode } from '../../core/vocab'
 import { vocabItem } from '../../core/testFixtures'
 import { useStudyCardUi } from './useStudyCardUi'
 import { useStudyAnswering } from './useStudyAnswering'
+import { createStudyTimerStore } from '../studyTimerStore'
 
 /**
  * 答题判定的边界：只写库不推进、复习推进走组末路径、重学卡评分押后到锤炼通过。
@@ -18,6 +19,9 @@ const items = () => [
 ]
 
 const noop = () => {}
+
+/** 本 hook 被重渲染的次数（只统计 `useHarness` 这一次调用）。 */
+let answerRenders = 0
 
 function useHarness({
   mode = 'learn' as StudyMode,
@@ -37,6 +41,13 @@ function useHarness({
   const ui = useStudyCardUi()
   const grading = useRef({ recordGrade: vi.fn() }).current
   const advanceFrom = useRef(vi.fn()).current
+  const timers = useRef(createStudyTimerStore()).current
+  // 秒数由 store 驱动：调用方按需 advance 后看「超时」这一位是否翻转
+  if (cardSeconds > 0 && timers.getSnapshot().cardSeconds < cardSeconds) {
+    timers.resetRound()
+    for (let i = 0; i < cardSeconds; i++) timers.tick()
+  }
+  answerRenders += 1
   const answer = useStudyAnswering({
     mode,
     queue: list,
@@ -49,7 +60,7 @@ function useHarness({
     spelling: false,
     meaningGate: false,
     drillAfter,
-    cardSeconds,
+    timers,
     ui,
     setEditOpen: noop,
     setDelArmed: noop,
@@ -57,7 +68,7 @@ function useHarness({
     advanceFrom,
     grading,
   })
-  return { answer, ui, index, grading, advanceFrom }
+  return { answer, ui, index, grading, advanceFrom, timers }
 }
 
 describe('useStudyAnswering：评分推进', () => {
@@ -133,5 +144,29 @@ describe('useStudyAnswering：重学卡的评分门禁', () => {
     act(() => hook.result.current.ui.resetFlags())
 
     expect(hook.result.current.ui.pendingScore).toBeNull()
+  })
+})
+
+describe('useStudyAnswering：秒表只在「超时」翻转时重渲染', () => {
+  it('没到阈值前 tick 不触发重渲染，越过阈值才翻一次', () => {
+    answerRenders = 0
+    const hook = renderHook(() => useHarness({ drillAfter: 5 }))
+    const afterMount = answerRenders
+
+    act(() => {
+      for (let i = 0; i < 4; i++) hook.result.current.timers.tick()
+    })
+    expect(answerRenders).toBe(afterMount)
+    expect(hook.result.current.answer.drillTimedOut).toBe(false)
+
+    act(() => hook.result.current.timers.tick())
+    expect(answerRenders).toBe(afterMount + 1)
+    expect(hook.result.current.answer.drillTimedOut).toBe(true)
+
+    // 已经超时以后，秒数继续涨也不再重渲染
+    act(() => {
+      for (let i = 0; i < 3; i++) hook.result.current.timers.tick()
+    })
+    expect(answerRenders).toBe(afterMount + 1)
   })
 })

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { emptyExtraRound, relearnProgress, studyCardView, type ExtraRound } from '../../core/vocab'
 import type { VocabItem, VocabLibrary } from '../../types/document'
 import type { ActivityCat } from '../../core/activity'
@@ -144,25 +144,40 @@ export function useStudySession(params: UseStudySessionParams) {
     onDone: () => finishGroupRef.current?.(),
   })
 
-  /** 当前卡 + 重学 / 选释义门禁（派生规则在 `core/vocab/studyView`）。 */
-  const { card, relearning, meaningGate } = studyCardView({
-    library,
-    queue,
-    index,
-    roundTotal,
-    retrying,
-    meaningCleared,
-    roundCard: spellingRound.card,
-  })
+  /**
+   * 当前卡 + 重学 / 选释义门禁（派生规则在 `core/vocab/studyView`）。
+   *
+   * 必须 memo：`studyCardView` 里会 `find` 词库并调 `canQuizMeaning`（扫全库建 Set），
+   * 以前每次渲染都算一遍，拼写输入时父层任何重渲染都跟着白扫。
+   * 依赖里不放 `library` 之外的其它对象身份：`library.items` 变了（评分 / 编辑）才重算。
+   */
+  const { card, relearning, meaningGate } = useMemo(
+    () =>
+      studyCardView({
+        library,
+        queue,
+        index,
+        roundTotal,
+        retrying,
+        meaningCleared,
+        roundCard: spellingRound.card,
+      }),
+    [library, queue, index, roundTotal, retrying, meaningCleared, spellingRound.card],
+  )
 
   /**
    * 本轮重学进度（普通复习队列的提示条用）。
    *
-   * **每次渲染按词库最新状态重算**，不冻结：`relearn` 是 SRS 中间态，
+   * **按队列位置与词库最新状态重算**，不冻结：`relearn` 是 SRS 中间态，
    * 答对一次可能仍在重学、连续两次答对才退出，用户 2026-12-01 明确要「动态」。
    * 口径（去重 / 用最新状态 / remaining 不含当前卡）全在 `core/vocab/studyView`。
+   * 依赖 `[queue, index, library.items]`：每次换卡 / 落库后重算，计时器跳动不再触发
+   * （`relearnProgress` 每次都重建整个词库 Map，不能跟着每秒重算）。
    */
-  const { total: relearnTotal, remaining: relearnRemaining } = relearnProgress(queue, index, library.items)
+  const { total: relearnTotal, remaining: relearnRemaining } = useMemo(
+    () => relearnProgress(queue, index, library.items),
+    [queue, index, library.items],
+  )
 
   /** 卡内编辑 / 两步删除（队列与进度仍由本 hook 推进）。 */
   const {
@@ -198,8 +213,11 @@ export function useStudySession(params: UseStudySessionParams) {
   /**
    * 单卡计时 + 本轮总时长（每 15s / 暂停 / 退出时落盘）。
    * 卡内编辑时两只表都暂停：改词形/释义的时间不算学习时长，也不推进锤炼阈值。
+   *
+   * 秒数存在外部 store 里（`timers`），本 hook 不再返回 `liveSeconds/cardSeconds`：
+   * 显示秒数的地方用 `useSyncExternalStore` 订阅，避免每秒重渲染整页。
    */
-  const { liveSeconds, cardSeconds, unflushedSeconds } = useStudyTimers({
+  const { timers } = useStudyTimers({
     queue,
     index,
     addStudyTime,
@@ -293,7 +311,7 @@ export function useStudySession(params: UseStudySessionParams) {
     spelling,
     meaningGate,
     drillAfter,
-    cardSeconds,
+    timers,
     ui: cardUi,
     setEditOpen,
     setDelArmed,
@@ -377,8 +395,7 @@ export function useStudySession(params: UseStudySessionParams) {
     editOpen,
     setEditOpen,
     counts: grading.counts,
-    liveSeconds,
-    cardSeconds,
+    timers,
     gradeInfo: grading.gradeInfo,
     pool,
     draft,
@@ -435,8 +452,6 @@ export function useStudySession(params: UseStudySessionParams) {
     setGroupSize,
     clearDrill,
     clearMeaningGate,
-    /** 本轮尚未落盘的秒数（用于「累计时长」显示）。 */
-    unflushedSeconds,
     start,
     switchMode,
     switchScope,

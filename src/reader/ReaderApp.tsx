@@ -317,7 +317,6 @@ export default function ReaderApp() {
     items: library.items,
     sessions,
     studyDays,
-    studyUnflushed: services.studyUnflushed,
     todayKey,
     writingHistory: services.writingHistory,
     saved,
@@ -326,7 +325,7 @@ export default function ReaderApp() {
     libraryLemmas,
   })
   const {
-    studyGrandSeconds,
+    studyTotalSeconds,
     confusableTodo,
     confusableBatch,
     lemmaCandidates,
@@ -767,7 +766,7 @@ export default function ReaderApp() {
     studiedTodayIds,
     ttsAccents,
     ttsState,
-    studyGrandSeconds,
+    studyBaseSeconds: studyTotalSeconds,
     articleQuizCount,
     todayKey,
     flash,
