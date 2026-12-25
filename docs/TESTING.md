@@ -1112,3 +1112,13 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
       `src/adapters/vocabRepo.hybrid.test.ts`（DeltaLocalFake：PATCH 体 / meta 快速路径 / 409 合并 /
       离线回放 / 顺序变化回退 PUT）覆盖；跨端字段清单由 `src/core/vocab/delta.contract.test.ts` 锁定。
 
+96. **v17→v18 迁移测试要按真实库存 gzip BLOB，不能塞明文 JSON**（2026-12-25）。
+    旧版 `vocab.payload` 虽然列类型是 TEXT，实际写入的是 `gzipSync` 后的 BLOB
+    （真实库 15,936 条 / 约 2.8MB）；`migrateLegacyVocabToNormalized` 第一版直接
+    `JSON.parse(String(row.payload))`，在真实库启动时抛
+    `旧 payload 不是合法 JSON（Unexpected non-whitespace character after JSON at position 2）`，
+    导致 `openStore` 返回 null、`/api/store/health` 报 SQLite 不可用。单测因为手工 INSERT 明文
+    `JSON.stringify(lib)` 没暴露。修法：迁移先按 TEXT / `Uint8Array` 分支 `gunzip` 再解析；
+    迁移测试用 `gzipSync(...)` 写入，并保留真实迁移备份副本演练过（15,936 items / 19,488 entries /
+    5,033 sentenceTexts / 25 tombstones，约 3.2 秒）。
+

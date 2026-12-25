@@ -3,6 +3,7 @@ import { createServer, type Server } from 'node:http'
 import { existsSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { closeAllStores, VocabConflictError } from './sqliteStore.ts'
 import {
   SCHEMA_V1,
@@ -118,9 +119,10 @@ describe('schema v18：词库规范化与 delta', () => {
     }
     const oldAt = '2026-12-01T00:00:00.000Z'
     const oldLib = baseLib()
+    // 真实 v17 库的 vocab.payload 是 gzip BLOB（旧版本曾把主表也统一压缩）
     raw
       .prepare('INSERT INTO vocab (id, payload, item_count, updated_at) VALUES (1, ?, ?, ?)')
-      .run(JSON.stringify(oldLib), oldLib.items.length, oldAt)
+      .run(gzipSync(Buffer.from(JSON.stringify(oldLib), 'utf8')), oldLib.items.length, oldAt)
     raw.exec('PRAGMA user_version = 17')
     raw.close()
 

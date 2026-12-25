@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { gunzipSync } from 'node:zlib'
 import { nowIso } from './sqliteUtil.ts'
 import { isRecord, asRecord } from './types/guards.ts'
 import { applyVocabProjectionDelta } from './sqliteVocab.ts'
@@ -239,13 +240,29 @@ export function readVocabLibrary(db: DatabaseSync): unknown {
   return lib
 }
 
+/**
+ * v17 及以前的 `vocab.payload` 在旧代码里可能是明文 TEXT，也可能是 gzip BLOB
+ * （`sqliteStore` 曾统一改成压缩存储）。迁移时两者都要能读。
+ */
+function unpackLegacyVocabPayload(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (value instanceof Uint8Array) return gunzipSync(Buffer.from(value)).toString('utf8')
+  return String(value)
+}
+
 /** v17 旧 `vocab` 行 → v18 规范化表（迁移时调用；保留旧 updated_at 令牌）。 */
 export function migrateLegacyVocabToNormalized(db: DatabaseSync): number {
   const row = db.prepare('SELECT payload, item_count, updated_at FROM vocab WHERE id = 1').get()
   if (!row) return 0
+  let raw: string
+  try {
+    raw = unpackLegacyVocabPayload(row.payload)
+  } catch (e) {
+    throw new Error(`迁移词库失败：旧 payload 解压失败（${e instanceof Error ? e.message : String(e)}）`)
+  }
   let lib: unknown
   try {
-    lib = JSON.parse(String(row.payload))
+    lib = JSON.parse(raw)
   } catch (e) {
     throw new Error(`迁移词库失败：旧 payload 不是合法 JSON（${e instanceof Error ? e.message : String(e)}）`)
   }
