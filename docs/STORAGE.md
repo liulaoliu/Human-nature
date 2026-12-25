@@ -99,7 +99,9 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
   离线 / 冲突只读：追加 op → 删除 `server-rev` → 标脏，下次启动合并上传；
   整库 PUT / 导入 / 迁移 / 镜像失败兜底：重写基础 Blob 并清空 oplog。
   `diffVocabLibraries` 遇到顺序变化、可选区块 presence 变化、未知顶层字段、重复/空 key 或改动
-  超过阈值（200 item / 500 操作，或大库改动过半）返回 null / false，回退整库 PUT。
+  超过阈值（200 item / 500 操作，或大库改动过半）返回 null / false，回退整库 PUT；
+  `PATCH /vocab/delta` 收到 HTTP 错误（例如旧服务端没有该路由返回 404/405）同样回退整库 PUT，
+  只有真正网络不可达 / 超时才走离线 delta 兜底（前端先发布或滚动升级也能存）。
   R-8 快速启动：本机 `isDirty()===false` 且存有 `server-rev` → 只请求 `/vocab/meta`，版本一致就
   直接读本地；版本不一致、脏、读取失败或服务端不可用 → 走完整 GET，并在 `mirrorQueue` 里后台
   `serializeVocabPayload` 补写基础 Blob + 记录 revision。`appendLocalDelta` / `getServerRevision`

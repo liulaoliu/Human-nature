@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HybridVocabRepo, MemoryVocabRepo } from './vocabRepo'
 import type { VocabRepoPort } from '../core/ports'
 import type { VocabLibrary } from '../types/document'
-import { StoreConflictError } from './storeApi'
+import { StoreConflictError, StoreUnavailableError } from './storeApi'
 import { createLibrary } from '../core/vocab'
 import { hydrateSentenceTexts } from '../core/vocab/sentenceTexts'
 import { applyVocabDelta, type VocabDelta } from '../core/vocab/delta'
@@ -647,6 +647,32 @@ describe('HybridVocabRepo：增量保存、op log 与 R-8 快速启动', () => {
     const merged = await reloaded.load()
     expect((merged.items.find((it) => it.id === 'w0') as { meaning?: string }).meaning).toBe('离线改')
     expect(reloaded.takeNotice()?.needsSave).toBe(true)
+  })
+
+  it('旧服务端不支持 PATCH（HTTP 404）时回退整库 PUT，不误判成离线', async () => {
+    const local = new DeltaLocalFake()
+    local.base = lib(2)
+    local.revision = 'rev-1'
+    storeRequest.mockResolvedValueOnce({ updatedAt: 'rev-1', count: 2 })
+    const repo = new HybridVocabRepo(local)
+    const got = await repo.load()
+    const next = updatedLib(got, 'w0', '旧服务端也能存')
+    storeRequest
+      .mockRejectedValueOnce(new StoreUnavailableError('存储服务返回 404', 404))
+      .mockResolvedValueOnce({ updatedAt: 'rev-2', count: 2 })
+    await repo.save(next)
+
+    expect(storeRequest.mock.calls.map((c) => c[0])).toEqual([
+      '/vocab/meta',
+      '/vocab/delta',
+      '/vocab',
+    ])
+    expect((storeRequest.mock.calls[2]?.[1] as RequestInit).method).toBe('PUT')
+    expect(local.saveSerializedCalls).toBe(1)
+    expect(local.ops).toHaveLength(0)
+    expect(local.revision).toBe('rev-2')
+    expect(await local.isDirty()).toBe(false)
+    expect(await local.load()).toEqual(next)
   })
 
   it('顺序变化等不适合增量时回退整库 PUT，并清空旧 op log', async () => {

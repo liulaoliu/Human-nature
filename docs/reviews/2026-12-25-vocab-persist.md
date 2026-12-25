@@ -92,6 +92,11 @@
 | R-7 | ✅ 已修 | `8c031de`：`guardVocabLibrary` 运行时守卫、坏条目计数提示、本机损坏回退服务端 |
 | R-8 | ✅ 已修 | 服务端 `179f302`（`/vocab/meta` + ETag/200/304 + 版本缓存）；客户端本次提交（干净 + revision 一致只查 meta，读本地基础 Blob + op log；不一致回退 GET 并后台补基础镜像） |
 
+**滚动发布兼容**：`StoreUnavailableError` 带 HTTP `status`；`PATCH /vocab/delta` 若遇到旧服务端
+404/405 或服务端拒绝增量（有 status 的错误），`HybridVocabRepo` 自动回退整库 PUT；只有真正
+网络不可达 / 超时才走离线 delta 兜底。这样前端先发布而 5173 仍跑 v17 时也能正常保存，
+不会把 404 误判成离线。
+
 ### 新增测试锚点
 
 - `src/core/vocab/delta.test.ts`：diff/apply、顺序与可选字段 presence、未知顶层字段、阈值。

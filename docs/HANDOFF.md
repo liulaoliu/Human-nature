@@ -19,10 +19,13 @@
   `vocab_sentence_texts` / `vocab_tombstones` / `vocab_meta`；`PATCH /vocab/delta` + 409/400；
   `GET /vocab/meta`、整库 `GET /vocab` ETag/304 + 版本缓存；整库 PUT 内容哈希相同快路径；
   delta 自动快照 10 分钟节流；工具脚本优先读规范化表、无表回退旧 `vocab`。
-- 客户端 T6（本次提交）：`src/core/vocab/delta.ts`（diff/apply/阈值/协议契约）；
+- 客户端 T6（`15665fd`）：`src/core/vocab/delta.ts`（diff/apply/阈值/协议契约）；
   IndexedDB v4 新增 `oplog` + `vocab:server-rev`；`HybridVocabRepo` 常规保存走 PATCH delta +
   本地追加 op，409 复用整库合并、离线/镜像失败本地兜底；R-8 本机干净且 revision 一致时只查
   `/vocab/meta` 跳过整库 GET；`vocabRepo.ts` 的 Idb/Memory 实现拆到 `vocabRepoIdb.ts` 保持门禁线下。
+- 滚动发布兼容（紧随其后的小提交）：PATCH 遇到有 HTTP status 的错误（旧服务端 404/405 等）
+  回退整库 PUT，不误判离线；`StoreUnavailableError` 增可选 `status`；dist 已重建，5173 旧 v17
+  服务下新前端仍能正常保存（不会用 delta PATCH 打空）。
 
 ### 验证
 

@@ -1102,6 +1102,8 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     - **delta 失败也要有本地退路**：在线 PATCH 409 → 复用 `mergeAfterConflict` 整库合并重试一次；
       合并失败进入只读并追加本地 op + 清 revision + 标脏；离线/网络失败同路径。
       本地追加失败时退回整库 `serializeVocabPayload` + `preserveLocal`，保证改动不丢。
+      注意区分「服务端可达但拒绝 / 没有 PATCH 路由（`StoreUnavailableError.status` 有值，回退整库 PUT）」
+      和「网络不可达 / 超时（无 status，保留新增量离线）」——旧 5173 未重启时新前端也靠它不误判离线。
     - **R-8 快速启动只认「干净 + revision 一致」**：`load` 先 `isDirty()` 且本地存有
       `server-rev`，再请求 `/vocab/meta`；一致才读本地（基础 Blob + op log 重放）并跳过整库 GET。
       脏、版本不同、读失败、请求失败一律回退完整 `GET /vocab`，成功后经 `mirrorQueue` 后台

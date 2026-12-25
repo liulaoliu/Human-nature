@@ -4,7 +4,7 @@ import { createLibrary } from '../core/vocab'
 import { hydrateSentenceTexts } from '../core/vocab/sentenceTexts'
 import { mergeLibrariesForSync, sameLibrary } from '../core/vocab/tombstones'
 import { diffVocabLibraries, shouldSendVocabDelta, type VocabDelta } from '../core/vocab/delta'
-import { StoreConflictError, storeHealth, storeRequest } from './storeApi'
+import { StoreConflictError, StoreUnavailableError, storeHealth, storeRequest } from './storeApi'
 import { HybridMode } from './hybridMode'
 import { serializeVocabPayload, type VocabPayload } from './vocabPayload'
 import { IdbVocabRepo, MemoryVocabRepo } from './vocabRepoIdb'
@@ -400,8 +400,12 @@ export class HybridVocabRepo implements VocabRepoPort {
     }
   }
 
-  /** PATCH /vocab/delta：只发变化条目与单条乐观锁基线。 */
-  private async saveDelta(delta: VocabDelta, library: VocabLibrary): Promise<void> {
+  /**
+   * PATCH /vocab/delta：只发变化条目与单条乐观锁基线。
+   * 返回 true = 已处理完（成功或已走离线兜底）；false = 服务端可达但不支持/拒绝增量，
+   * 调用方应回退整库 PUT（新旧前端滚动发布兼容）；冲突合并失败仍直接抛出。
+   */
+  private async saveDelta(delta: VocabDelta, library: VocabLibrary): Promise<boolean> {
     const base = this.revision
     if (!base) throw new Error('词库增量保存缺少服务端版本')
     try {
@@ -418,20 +422,27 @@ export class HybridVocabRepo implements VocabRepoPort {
       this.revisionKnown = true
       this.baseLibrary = library
       await this.mirrorSuccessfulDelta(delta, library)
-      return
+      return true
     } catch (e) {
       if (e instanceof StoreConflictError) {
         // 409：先尝试整库合并重试一次；仍失败则本页转只读并保留本机改动
-        if (await this.mergeAfterConflict(library)) return
+        if (await this.mergeAfterConflict(library)) return true
         this.revision = e.updatedAt
         this.revisionKnown = true
         this.conflict = e
         await this.preserveLocalDelta(delta, library)
         throw e
       }
+      if (e instanceof StoreUnavailableError && e.status !== undefined) {
+        // 旧服务端没有 PATCH /vocab/delta（404/405）或拒绝了增量：回退整库 PUT。
+        // 前端先发布 / 服务端尚未重启时仍能正常保存，不要误判成离线。
+        console.warn('[词库] 服务端未接受增量保存，回退整库 PUT：', e.message)
+        return false
+      }
       this.revisionKnown = false
       this.hybrid.fail()
       await this.preserveLocalDelta(delta, library)
+      return true
     }
   }
 
@@ -446,8 +457,7 @@ export class HybridVocabRepo implements VocabRepoPort {
       const base = this.baseLibrary as VocabLibrary
       const delta = diffVocabLibraries(base, library)
       if (delta && shouldSendVocabDelta(delta, base.items.length)) {
-        await this.saveDelta(delta, library)
-        return
+        if (await this.saveDelta(delta, library)) return
       }
     }
 

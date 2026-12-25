@@ -3,9 +3,13 @@
 type FetchLike = typeof fetch
 
 export class StoreUnavailableError extends Error {
-  constructor(message: string) {
+  /** HTTP 状态码；网络异常 / 超时 / 无 fetch 时为 undefined（服务不可达）。 */
+  readonly status?: number
+
+  constructor(message: string, status?: number) {
     super(message)
     this.name = 'StoreUnavailableError'
+    this.status = status
   }
 }
 
@@ -157,7 +161,7 @@ export async function storeRequest<T>(
     }
     throw new StoreConflictError(body.error || '词库已被其它页面改过', body)
   }
-  if (!res.ok) throw new StoreUnavailableError(`存储服务返回 ${res.status}`)
+  if (!res.ok) throw new StoreUnavailableError(`存储服务返回 ${res.status}`, res.status)
   try {
     return (await res.json()) as T
   } catch {
