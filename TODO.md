@@ -103,7 +103,8 @@
 > 状态：**已完成（2026-12-25）** —— 服务端 v18 规范化 + delta（`179f302`）、客户端 delta/op log/R-8
 > （`15665fd`）、滚动兼容（`9860bb1`）、真实 gzip payload 迁移修复（`5a8b684`）；
 > 真实 `data/xueba.db` 已迁移到 v18（15,936 items，迁移前备份在 `data/backups/`），
-> 5173 已重启并验证 health v18 / meta / ETag 304。剩余仅人工浏览器验证与用户词感数据修复。
+> 5173 已重启并验证 health v18 / meta / ETag 304。真实库词感数据也已备份后清理：
+> `poor-me` 词形回改、`thrill` 词性/释义对齐、`check_vocab_sense` 通过；仅剩人工浏览器验证。
 > 下方为原始问题记录。
 
 - **现状**：评分/编辑走 `vocabSaver.persist` → `HybridVocabRepo.save` → 整库

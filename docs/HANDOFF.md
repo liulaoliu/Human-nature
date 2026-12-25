@@ -8,8 +8,11 @@
 > 迁移前自动备份：`data/backups/xueba-v17-2026-12-25T11-47-07-203Z.db`（已验证）；
 > 迁移把 15,936 items / 19,488 articleEntries / 5,033 sentenceTexts / 25 tombstones / 5 snapshots
 > 迁入规范化表，`updatedAt` 保留为 `2026-12-25T10:35:15.496Z`，旧 `vocab` 行仍留作排错。
-> 真实库的 `thrill` / `poor-me` / 空卡数据问题**未动**。旧 `docs/reviews/2026-12-25-vocab-persist.md`
-> 的 R-1～R-8 代码项全部落地（逐条见该报告 §六）。
+> 真实库词感数据随后已按用户确认清理（先备份 `data/backups/xueba-before-vocab-fix-2026-12-25T19-50.db`，
+> quick_check ok）：`audit-vocab.mjs --fix` 回改 `poor-me`→`poor-me's`、对齐 `thrill` 词性/释义、
+> 补 10 条词性；`check_vocab_sense` 已通过（①/② 均 0，剩 13 条 soft placeholder-pos 警告和 54 张
+> 词典无唯一义项的空卡，不阻塞门禁）。旧 `docs/reviews/2026-12-25-vocab-persist.md` 的 R-1～R-8
+> 代码项全部落地（逐条见该报告 §六）。
 
 ### 已完成主题（按提交顺序）
 
@@ -40,9 +43,11 @@
   `GET /vocab/meta` → `updatedAt=2026-12-25T10:35:15.496Z, count=15936`；
   `GET /vocab` 200（25.4MB）/ ETag `"vocab-2026-12-25T10:35:15.496Z-15936"` / 条件请求 304；
   `/api/store/books`、`/articles/meta` 200；`/reader` 引用 `assets/index-USDN2qJW.js`。
-- **未完成/待确认**：真实浏览器交互验证（评分请求体 KB 级、离线恢复、CDP 连打）；
-  真实库词感数据修复（`thrill` / `poor-me` / 空卡，需另确认）；全量 `npm run gates` 仍会被
-  `check_vocab_sense` 扫真实库坏数据拦下。
+- 数据清理后（19:52）：5173 已重启运行中，`/health` v18，`/vocab/meta`
+  `updatedAt=2026-12-25T11:52:04.531Z, count=15936`；`npm run gates:static` 全绿
+  （`check_vocab_sense` 通过，仅剩 13 条 soft placeholder-pos 警告；54 张离线词典无法补全的空卡保留）。
+- **未完成**：真实浏览器交互验证（评分请求体 KB 级、离线恢复、CDP 连打）待用户实际点验；
+  全量测试在迁移修复前已跑过 393 文件 / 3394 passed / 5 skipped，迁移修复后 `gates:server` 215 passed。
 
 ## 2026-12-25（背单词拼写输入卡顿：止血 + 根治方案交接，历史记录）
 

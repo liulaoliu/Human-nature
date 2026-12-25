@@ -79,7 +79,11 @@
 
 > 代码项 R-1～R-8 已全部按主题提交并补测试；真实 `data/xueba.db` 已在确认后迁移到 v18
 > （迁移前备份 `data/backups/xueba-v17-2026-12-25T11-47-07-203Z.db`，health v18 / meta / ETag 304
-> 已验证）。真实库词感数据修复（`thrill` / `poor-me` / 空卡）仍未执行，需另行确认。
+> 已验证）。真实库词感数据已按用户确认清理：先备份
+> `data/backups/xueba-before-vocab-fix-2026-12-25T19-50.db`（quick_check ok），再跑
+> `audit-vocab.mjs --fix`：回改 `poor-me`→`poor-me's`、对齐 `thrill`、补 10 条词性；
+> `check_vocab_sense` 通过（①/② 均 0），剩 13 条 soft placeholder-pos 警告和 54 张
+> 离线词典无唯一义项的空卡（保留，不阻塞门禁）。
 
 | 条目 | 状态 | 提交 / 改动 |
 |---|---|---|
@@ -121,4 +125,8 @@
 - [ ] 真实浏览器测一次评分保存请求体为 KB 级、离线评分→恢复在线合并、旧标签页刷新。
   - 新前端 `assets/index-USDN2qJW.js` 已由 5173 提供；自动化已覆盖 delta/op log/回退路径，
     仍建议在浏览器里做一次真实评分与离线恢复的交互确认。
-- [ ] 处理真实库 `thrill` 矛盾 / `poor-me` / 54 张空卡（先备份，再考虑 `audit-vocab.mjs --fix`）。
+- [x] 处理真实库 `thrill` 矛盾 / `poor-me` / 空卡（先备份，再跑 `audit-vocab.mjs --fix`）。
+  - 备份 `data/backups/xueba-before-vocab-fix-2026-12-25T19-50.db`（143MB，quick_check ok）。
+  - `--fix` 结果：回改 1 条词形、对齐 1 条词性释义、补 10 条词性；`check_vocab_sense` 通过。
+    54 张空卡因离线词典无唯一义项未强行填写（audit 仍列出，但不再阻断门禁）；13 条 placeholder-pos
+    为 soft 警告，按需再逐条重查。
