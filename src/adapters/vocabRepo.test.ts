@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { MemoryVocabRepo } from './vocabRepo'
+import { MemoryVocabRepo, SNAP_MIN_INTERVAL_MS } from './vocabRepo'
 import { createLibrary } from '../core/vocab'
 import { vocabItem } from '../core/testFixtures'
 
@@ -15,12 +15,18 @@ const lib = (n: number) => ({
 })
 
 describe('MemoryVocabRepo：历史快照', () => {
-  it('每次保存留一版快照，按时间新的在前', async () => {
-    const repo = new MemoryVocabRepo()
+  it('按节流间隔留快照：首版必留，间隔内合并，过了间隔再留一版', async () => {
+    let nowMs = Date.parse('2026-10-24T00:00:00.000Z')
+    const repo = new MemoryVocabRepo(() => new Date(nowMs))
     await repo.save(lib(3))
+    await repo.save(lib(4))
+    expect(await repo.listSnapshots()).toHaveLength(1)
+
+    nowMs += SNAP_MIN_INTERVAL_MS
     await repo.save(lib(5))
-    const snaps = await repo.listSnapshots?.()
+    const snaps = await repo.listSnapshots()
     expect(snaps?.length).toBe(2)
     expect((await repo.loadSnapshot?.(snaps![0].at))?.items).toHaveLength(5)
+    expect((await repo.load())?.items).toHaveLength(5)
   })
 })

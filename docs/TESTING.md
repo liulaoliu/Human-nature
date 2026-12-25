@@ -1076,3 +1076,10 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     `fetch` 传 Blob、IDB 直接存整库 JSON Blob；CDP 复现口径是「进入拼写页后立刻以 10ms 间隔连打
     50 键」，看输入事件间隔与长任务（修前出现 300–760ms 空洞，修后最大 17ms）。
 
+93. **本机镜像写入必须串行，且带格式标记**（2026-12-25）。在线保存成功后的镜像写入是
+    fire-and-forget，若旧的 `writeLocalMirror` 还在写、期间又发生离线保存 `markDirty`，
+    旧回调的 `clearDirty` 会把脏标记清掉（R-6）；现在 `HybridVocabRepo` 用 `mirrorQueue`
+    串行执行镜像写入 + 清/置脏，并用代号防止旧任务清掉新脏标记。镜像记录加
+    `format: 'vocab-blob-v1'`（读取兼容旧裸 Blob/对象，未知格式显式报错），回滚旧前端前
+    先看 `docs/STORAGE.md` 的镜像回滚说明。
+

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HybridVocabRepo, MemoryVocabRepo } from './vocabRepo'
+import type { VocabRepoPort } from '../core/ports'
+import type { VocabLibrary } from '../types/document'
 import { StoreConflictError } from './storeApi'
 import { createLibrary } from '../core/vocab'
 import { vocabItem } from '../core/testFixtures'
@@ -261,5 +263,158 @@ describe('HybridVocabRepo：本地镜像比服务端新', () => {
     await Promise.resolve()
 
     expect(await local.isDirty()).toBe(false)
+  })
+})
+
+class MirrorFake implements VocabRepoPort {
+  saved: VocabLibrary | null = null
+  loadCalls = 0
+  saveCalls = 0
+  serialized: Blob | null = null
+  savedDirty: boolean | null = null
+  dirty = false
+  clearDirtyCalls = 0
+  markDirtyCalls = 0
+  failSerialize = false
+  private sequential = 0
+  async load(): Promise<VocabLibrary> {
+    this.loadCalls += 1
+    return this.saved ?? createLibrary()
+  }
+  async save(library: VocabLibrary): Promise<void> {
+    this.saveCalls += 1
+    this.saved = library
+  }
+  async saveSerialized(payload: Blob, meta: { count: number }): Promise<void> {
+    if (this.failSerialize) throw new Error('idb 写入失败')
+    this.serialized = payload
+    this.savedDirty = null
+    this.sequential += 1
+    this.saved = { ...createLibrary(), items: Array.from({ length: meta.count }, (_, i) => vocabItem({ id: `m${this.sequential}-${i}`, word: 'm', lemma: 'm' })) }
+  }
+  async markDirty(): Promise<void> {
+    this.dirty = true
+    this.markDirtyCalls += 1
+  }
+  async isDirty(): Promise<boolean> {
+    return this.dirty
+  }
+  async clearDirty(): Promise<void> {
+    this.dirty = false
+    this.clearDirtyCalls += 1
+  }
+  async clear(): Promise<void> {
+    this.saved = null
+  }
+}
+
+describe('HybridVocabRepo：生产本机镜像路径（saveSerialized）', () => {
+  it('本机干净时 load 不解析本地镜像，直接用服务端', async () => {
+    const local = new MirrorFake()
+    storeRequest.mockResolvedValueOnce({ value: lib(3), updatedAt: 'srv-1' })
+    const repo = new HybridVocabRepo(local)
+    const got = await repo.load()
+    expect(got.items).toHaveLength(3)
+    expect(local.loadCalls).toBe(0)
+  })
+
+  it('在线保存走 saveSerialized（Blob），不走对象 save；成功后清脏', async () => {
+    const local = new MirrorFake()
+    local.dirty = true
+    storeRequest.mockResolvedValueOnce({ value: lib(2), updatedAt: 'srv-1' })
+    const repo = new HybridVocabRepo(local)
+    await repo.load()
+    storeRequest.mockResolvedValueOnce({ updatedAt: 'srv-2' })
+
+    await repo.save(lib(4))
+    expect(local.saveCalls).toBe(0)
+    expect(local.serialized).not.toBeNull()
+    const text = await local.serialized!.text()
+    expect(JSON.parse(text)).toMatchObject({ items: expect.any(Array) })
+    expect(local.clearDirtyCalls).toBeGreaterThan(0)
+    expect(await local.isDirty()).toBe(false)
+  })
+
+  it('本地镜像写入失败不影响已成功的服务端保存', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const local = new MirrorFake()
+    local.failSerialize = true
+    storeRequest.mockResolvedValueOnce({ value: lib(1), updatedAt: 'srv-1' })
+    const repo = new HybridVocabRepo(local)
+    await repo.load()
+    storeRequest.mockResolvedValueOnce({ updatedAt: 'srv-2' })
+    await expect(repo.save(lib(2))).resolves.toBeUndefined()
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('本地标记脏时 load 会读本机镜像并按 lemma 合并服务端', async () => {
+    const local = new MirrorFake()
+    local.dirty = true
+    local.saved = {
+      ...createLibrary(),
+      items: [vocabItem({ id: 'local', word: 'local', lemma: 'local' })],
+    }
+    storeRequest.mockResolvedValueOnce({
+      value: { ...createLibrary(), items: [vocabItem({ id: 'server', word: 'server', lemma: 'server' })] },
+      updatedAt: 'srv-1',
+    })
+    const repo = new HybridVocabRepo(local)
+    const got = await repo.load()
+    expect(local.loadCalls).toBe(1)
+    expect(got.items.map((it) => it.id).sort()).toEqual(['local', 'server'])
+    expect(repo.takeNotice()?.needsSave).toBe(true)
+  })
+
+  it('旧的成功镜像回调不能清掉并发离线保存的脏标记（R-6）', async () => {
+    let releaseWrite!: () => void
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve
+    })
+    let writeStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      writeStarted = resolve
+    })
+    const ops: string[] = []
+    let dirty = false
+    const local: VocabRepoPort = {
+      load: async () => createLibrary(),
+      save: async () => {},
+      saveSerialized: async () => {
+        ops.push('write-start')
+        writeStarted()
+        await writeGate
+        ops.push('write-end')
+      },
+      markDirty: async () => {
+        ops.push('mark')
+        dirty = true
+      },
+      isDirty: async () => dirty,
+      clearDirty: async () => {
+        ops.push('clear')
+        dirty = false
+      },
+      clear: async () => {},
+    }
+    storeRequest.mockResolvedValueOnce({ value: lib(2), updatedAt: 'srv-1' })
+    const repo = new HybridVocabRepo(local)
+    await repo.load()
+
+    storeRequest.mockResolvedValueOnce({ updatedAt: 'srv-2' })
+    const first = repo.save(lib(3))
+    await started
+
+    storeRequest.mockRejectedValueOnce(new Error('offline'))
+    const second = repo.save(lib(4))
+    // 等第二个 save 走到排队（PUT 已被调用）；序列化很小，微任务足够
+    for (let i = 0; i < 20 && storeRequest.mock.calls.length < 3; i++) await Promise.resolve()
+    expect(storeRequest.mock.calls.length).toBe(3)
+
+    releaseWrite()
+    await Promise.all([first, second])
+    expect(ops.indexOf('mark')).toBeGreaterThan(-1)
+    expect(ops.indexOf('clear')).toBe(-1)
+    expect(await local.isDirty?.()).toBe(true)
   })
 })

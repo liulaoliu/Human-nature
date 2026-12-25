@@ -1,7 +1,7 @@
 // @vitest-environment node
 import 'fake-indexeddb/auto'
 import { afterEach, describe, expect, it } from 'vitest'
-import { IdbVocabRepo } from './vocabRepo'
+import { IdbVocabRepo, MIRROR_FORMAT, SNAP_MIN_INTERVAL_MS } from './vocabRepo'
 import { createLibrary } from '../core/vocab'
 import { compactSentenceTexts } from '../core/vocab/sentenceTexts'
 import { vocabItem } from '../core/testFixtures'
@@ -40,7 +40,7 @@ function deleteDb(name: string): Promise<void> {
   })
 }
 
-function readRaw(name: string): Promise<Record<string, unknown>> {
+function readRaw(name: string): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(name)
     req.onsuccess = () => {
@@ -49,11 +49,31 @@ function readRaw(name: string): Promise<Record<string, unknown>> {
       const get = t.objectStore('library').get('library')
       get.onsuccess = () => {
         db.close()
-        resolve(get.result as Record<string, unknown>)
+        resolve(get.result)
       }
       get.onerror = () => {
         db.close()
         reject(get.error)
+      }
+    }
+    req.onerror = () => reject(req.error)
+  })
+}
+
+function putRaw(name: string, value: unknown): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(name)
+    req.onsuccess = () => {
+      const db = req.result
+      const t = db.transaction('library', 'readwrite')
+      t.objectStore('library').put(value, 'library')
+      t.oncomplete = () => {
+        db.close()
+        resolve()
+      }
+      t.onerror = () => {
+        db.close()
+        reject(t.error)
       }
     }
     req.onerror = () => reject(req.error)
@@ -90,9 +110,11 @@ describe('IdbVocabRepo：快照库', () => {
       ],
     })
 
-    const raw = await readRaw(name)
-    expect(Object.keys(raw.sentenceTexts as Record<string, string>)).toHaveLength(1)
-    const rawItems = raw.items as { source?: { sentenceText?: string } }[]
+    const raw = (await readRaw(name)) as { format?: string; value?: Record<string, unknown> }
+    expect(raw.format).toBe(MIRROR_FORMAT)
+    const rawLib = raw.value as Record<string, unknown>
+    expect(Object.keys(rawLib.sentenceTexts as Record<string, string>)).toHaveLength(1)
+    const rawItems = rawLib.items as { source?: { sentenceText?: string } }[]
     expect(rawItems[0].source?.sentenceText).toBe('')
 
     const back = await repo.load()
@@ -113,8 +135,10 @@ describe('IdbVocabRepo：快照库', () => {
 
     await repo.saveSerialized(blob, { count: compact.items.length })
 
-    const raw = await readRaw(name)
-    expect(raw instanceof Blob).toBe(true)
+    const raw = (await readRaw(name)) as { format?: string; value?: unknown; count?: number }
+    expect(raw.format).toBe(MIRROR_FORMAT)
+    expect(raw.value instanceof Blob).toBe(true)
+    expect(raw.count).toBe(compact.items.length)
     const back = await repo.load()
     expect(back.items).toHaveLength(1)
     expect(back.items[0].source?.sentenceText).toBe('The bank raised its rate.')
@@ -163,5 +187,40 @@ describe('IdbVocabRepo：快照库', () => {
     const snapshots = await repo.listSnapshots()
     expect(snapshots).toHaveLength(1)
     expect((await repo.loadSnapshot(snapshots[0].at))?.items).toHaveLength(4)
+  })
+
+  it('旧版裸 Blob 镜像仍可读（升级兼容）', async () => {
+    const name = dbName()
+    const repo = new IdbVocabRepo(name)
+    await repo.isDirty() // 先建出 v3 的 store
+    const blob = new Blob([JSON.stringify(compactSentenceTexts(lib(2)))], { type: 'application/json' })
+    await putRaw(name, blob)
+    expect((await repo.load()).items.map((it) => it.id)).toEqual(['w0', 'w1'])
+  })
+
+  it('未知格式版本显式报错，不静默当词库对象', async () => {
+    const name = dbName()
+    const repo = new IdbVocabRepo(name)
+    await repo.isDirty()
+    await putRaw(name, { format: 'vocab-blob-v9', value: null, count: 0 })
+    await expect(repo.load()).rejects.toThrow(/不支持的本机词库镜像格式/)
+  })
+
+  it('自动保存快照按 10 分钟节流：首版必留，间隔内不双写', async () => {
+    let nowMs = Date.parse('2026-10-24T00:00:00.000Z')
+    const repo = new IdbVocabRepo(dbName(), () => new Date(nowMs))
+    await repo.save(lib(1))
+    expect(await repo.listSnapshots()).toHaveLength(1)
+
+    nowMs += SNAP_MIN_INTERVAL_MS - 1
+    await repo.save(lib(2))
+    expect(await repo.listSnapshots()).toHaveLength(1)
+
+    nowMs += 1
+    await repo.save(lib(3))
+    const snaps = await repo.listSnapshots()
+    expect(snaps).toHaveLength(2)
+    expect(snaps[0].count).toBe(3)
+    expect((await repo.load()).items).toHaveLength(3)
   })
 })

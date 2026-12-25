@@ -71,9 +71,14 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
        └ 全部走原来的 IndexedDB 实现
 ```
 
-- 词库镜像（2026-12-25 起）在 IndexedDB 里存**整库 JSON Blob**（`IdbVocabRepo.saveSerialized`），
-  快照存 `{ value, count }`；旧的对象格式仍可读。这样每次在线落盘不用在主线程
-  `structuredClone` 26MB 对象（见 `docs/PERF-NOTES.md` §27）。
+- 词库镜像（2026-12-25 起）在 IndexedDB 里存带格式标记的
+  `{ format: 'vocab-blob-v1', value: Blob | 对象, count, at }`（`IdbVocabRepo.saveSerialized`），
+  快照同样带标记并**按 10 分钟节流**（首版必留，连续评分不双写 26MB）；旧的无标记 Blob /
+  对象镜像仍可读，遇到未知 `format` 会显式报错而不是当词库对象解析（R-2 / R-5）。
+  **回滚旧前端前**：新前端写出的带标记记录，旧版 `load()` 不认识（会读成缺 `items` 的对象）；
+  若必须回滚，先在旧版之外导出/备份词库（或清空 IndexedDB `shadowing-vocab`，在线时以
+  SQLite 为准），不要带着离线未同步（`vocab:dirty`）的镜像直接降级。详细步骤见
+  `docs/reviews/2026-12-25-vocab-persist.md` R-2。
 - 迁移是**一次性、自动**的：服务端空库才把 IndexedDB 旧数据迁上去。
 - **目录分页**（2026-12-03）：`GET /articles/meta` 支持 `book` / `cursor` / `limit`，
   默认 `limit=100`、上限 500；`book` 三态 —— 不带 = 全部、`book=`（空串）= 未归书的「单篇」、

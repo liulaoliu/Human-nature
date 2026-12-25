@@ -22,6 +22,28 @@ const META_STORE = 'meta'
 const DIRTY_KEY = 'vocab:dirty'
 /** 保留最近多少版（外加「历史最大的一版」永远不淘汰） */
 const SNAP_KEEP = 5
+/**
+ * 自动保存留快照的最小间隔：评分/自动补全会连续触发保存，
+ * 每次落一版 26MB 快照会让 IndexedDB 双倍写入（见审查 R-5）。
+ * 首版必留，之后每 10 分钟至多一版；整库导入/导出仍会触发 saveSerialized。
+ */
+export const SNAP_MIN_INTERVAL_MS = 10 * 60 * 1000
+/**
+ * 本机镜像格式标记。旧版本前端只认识裸词库对象 / 裸 Blob；
+ * 新版写带标记的包装记录，至少能让未知格式显式报错，并给排查/迁移留出版本位。
+ * 回滚旧前端前先把本机镜像导出或清理（见 docs/STORAGE.md）。
+ */
+export const MIRROR_FORMAT = 'vocab-blob-v1'
+
+export type Clock = () => Date
+
+function snapshotDue(lastKey: string | undefined, nowMs: number): boolean {
+  if (!lastKey) return true
+  const lastMs = Date.parse(lastKey.slice(0, 24))
+  if (!Number.isFinite(lastMs)) return true
+  // 时钟回拨时也允许留一版，避免“永远差不到 10 分钟”
+  return nowMs < lastMs || nowMs - lastMs >= SNAP_MIN_INTERVAL_MS
+}
 
 function unwrapSnapshot(stored: unknown): unknown {
   if (stored && typeof stored === 'object' && 'value' in stored && 'count' in stored) {
@@ -30,9 +52,26 @@ function unwrapSnapshot(stored: unknown): unknown {
   return stored
 }
 
-/** 本机镜像可能是新格式（整库 JSON Blob）或旧格式（对象）。 */
+/** 本机镜像可能是新格式（带格式标记的包装）或旧格式（整库 JSON Blob / 对象）。 */
 function isBlobValue(value: unknown): value is Blob {
   return typeof Blob !== 'undefined' && value instanceof Blob
+}
+
+function unwrapMirrorValue(value: unknown): unknown {
+  if (isBlobValue(value)) return value
+  if (!value || typeof value !== 'object') return value
+  const rec = value as { format?: unknown; value?: unknown; payload?: unknown }
+  if (rec.format !== undefined) {
+    if (rec.format !== MIRROR_FORMAT) {
+      throw new Error(`不支持的本机词库镜像格式：${String(rec.format)}`)
+    }
+    if ('value' in rec) return rec.value
+    if ('payload' in rec) return rec.payload
+    throw new Error('本机词库镜像缺少 value')
+  }
+  // 更早的包装写法：{ payload: Blob }
+  if (isBlobValue(rec.payload)) return rec.payload
+  return value
 }
 
 function storedSnapshotCount(value: unknown): number {
@@ -43,18 +82,12 @@ function storedSnapshotCount(value: unknown): number {
 }
 
 async function parseStoredLibrary(value: unknown): Promise<VocabLibrary> {
-  if (isBlobValue(value)) {
-    const parsed = JSON.parse(await value.text()) as VocabLibrary
+  const inner = unwrapMirrorValue(value)
+  if (isBlobValue(inner)) {
+    const parsed = JSON.parse(await inner.text()) as VocabLibrary
     return hydrateSentenceTexts(parsed)
   }
-  if (value && typeof value === 'object') {
-    const wrapped = value as { payload?: unknown }
-    if (isBlobValue(wrapped.payload)) {
-      const parsed = JSON.parse(await wrapped.payload.text()) as VocabLibrary
-      return hydrateSentenceTexts(parsed)
-    }
-  }
-  return hydrateSentenceTexts(value as VocabLibrary)
+  return hydrateSentenceTexts(inner as VocabLibrary)
 }
 
 /**
@@ -67,7 +100,14 @@ async function parseStoredLibrary(value: unknown): Promise<VocabLibrary> {
 export class IdbVocabRepo implements VocabRepoPort {
   private db: Promise<IDBDatabase> | null = null
 
-  constructor(private readonly dbName: string = DB_NAME) {}
+  constructor(
+    private readonly dbName: string = DB_NAME,
+    private readonly clock: Clock = () => new Date(),
+  ) {}
+
+  private now(): Date {
+    return this.clock()
+  }
 
   private open(): Promise<IDBDatabase> {
     if (!this.db) {
@@ -129,13 +169,13 @@ export class IdbVocabRepo implements VocabRepoPort {
   }
 
   async load(): Promise<VocabLibrary> {
-    const value = await this.run<VocabLibrary | Blob | undefined>(STORE, 'readonly', (s) => s.get(KEY))
+    const value = await this.run<unknown>(STORE, 'readonly', (s) => s.get(KEY))
     if (value === undefined) return hydrateSentenceTexts(createLibrary())
     return parseStoredLibrary(value)
   }
 
   async markDirty(): Promise<void> {
-    await this.run(META_STORE, 'readwrite', (s) => s.put(new Date().toISOString(), DIRTY_KEY))
+    await this.run(META_STORE, 'readwrite', (s) => s.put(this.now().toISOString(), DIRTY_KEY))
   }
 
   async isDirty(): Promise<boolean> {
@@ -158,16 +198,21 @@ export class IdbVocabRepo implements VocabRepoPort {
   /** 往快照库追加一版，并按策略瘦身（留最近 N 版 + 历史最大的一版）。 */
   private async snapshotStored(value: unknown, at: string, count: number): Promise<void> {
     const db = await this.open()
-    await this.run(SNAP_STORE, 'readwrite', (s) => s.put({ value, count }, at))
-    // 瘦身：取全部 key（不读正文）
+    // 先看最近一版的时间：连续评分的每次保存不再双写整库快照（R-5）。
     let keys: string[] = []
     try {
       keys = await this.run<string[]>(SNAP_STORE, 'readonly', (s) => s.getAllKeys() as IDBRequest<string[]>)
     } catch {
-      // 快照清理失败不影响主流程
-      return
+      keys = []
     }
-    const sorted = [...keys].sort() // 老的在前
+    const sortedBefore = [...keys].sort()
+    const nowMs = Number.isFinite(Date.parse(at)) ? Date.parse(at) : this.now().getTime()
+    if (!snapshotDue(sortedBefore.at(-1), nowMs)) return
+
+    await this.run(SNAP_STORE, 'readwrite', (s) =>
+      s.put({ format: MIRROR_FORMAT, value, count }, at),
+    )
+    const sorted = [...new Set([...sortedBefore, at])].sort()
     if (sorted.length <= SNAP_KEEP + 1) return
     // 找出「历史最大的一版」所在的 key，永不淘汰
     let largestKey: string | null = null
@@ -237,19 +282,25 @@ export class IdbVocabRepo implements VocabRepoPort {
 
   async save(library: VocabLibrary): Promise<void> {
     const next = compactSentenceTexts(library)
-    await this.run(STORE, 'readwrite', (s) => s.put(next, KEY))
-    // 再落一版历史快照（多步可退；失败不影响主流程）
+    const at = this.now().toISOString()
+    await this.run(STORE, 'readwrite', (s) =>
+      s.put({ format: MIRROR_FORMAT, value: next, count: next.items.length, at }, KEY),
+    )
+    // 再落一版历史快照（节流；失败不影响主流程）
     try {
-      await this.snapshotStored(next, new Date().toISOString(), next.items.length)
+      await this.snapshotStored(next, at, next.items.length)
     } catch {
       // 快照失败不挡主流程
     }
   }
 
   async saveSerialized(payload: Blob, meta: { count: number }): Promise<void> {
-    await this.run(STORE, 'readwrite', (s) => s.put(payload, KEY))
+    const at = this.now().toISOString()
+    await this.run(STORE, 'readwrite', (s) =>
+      s.put({ format: MIRROR_FORMAT, value: payload, count: meta.count, at }, KEY),
+    )
     try {
-      await this.snapshotStored(payload, new Date().toISOString(), meta.count)
+      await this.snapshotStored(payload, at, meta.count)
     } catch {
       // 快照失败不挡主流程
     }
@@ -266,6 +317,10 @@ export class MemoryVocabRepo implements VocabRepoPort {
   private library: VocabLibrary = createLibrary()
   private snaps = new Map<string, VocabLibrary>()
   private dirty = false
+  constructor(private readonly clock: Clock = () => new Date()) {}
+  private now(): Date {
+    return this.clock()
+  }
   async load(): Promise<VocabLibrary> {
     return hydrateSentenceTexts(this.library)
   }
@@ -281,7 +336,11 @@ export class MemoryVocabRepo implements VocabRepoPort {
   async save(library: VocabLibrary): Promise<void> {
     const next = compactSentenceTexts(library)
     this.library = next
-    this.snaps.set(new Date().toISOString() + ':' + this.snaps.size, next)
+    const now = this.now()
+    const keys = [...this.snaps.keys()].sort()
+    if (snapshotDue(keys.at(-1), now.getTime())) {
+      this.snaps.set(`${now.toISOString()}:${this.snaps.size}`, next)
+    }
   }
   async listSnapshots(): Promise<VocabSnapshot[]> {
     return [...this.snaps.entries()]
@@ -351,8 +410,42 @@ export class HybridVocabRepo implements VocabRepoPort {
   private conflict: StoreConflictError | null = null
   /** 加载时需要提示用户的一次性消息（例如“本机有未同步改动”）。 */
   private notice: { message: string; needsSave?: boolean } | null = null
+  /** 本机镜像写入串行化代号：后发起的写/置脏没完成前，旧的成功回调不能清掉脏标记（R-6）。 */
+  private mirrorVersion = 0
+  private mirrorQueue: Promise<void> = Promise.resolve()
 
   constructor(private readonly local: VocabRepoPort = createLocalVocabRepo()) {}
+
+  private queueMirror(task: () => Promise<void>, dirty: 'clear' | 'mark' | 'none'): Promise<void> {
+    const token = ++this.mirrorVersion
+    const run = this.mirrorQueue.then(async () => {
+      await task()
+      if (dirty === 'clear' && token === this.mirrorVersion) {
+        try {
+          await this.local.clearDirty?.()
+        } catch {
+          // 清标记失败不影响已成功的服务端保存
+        }
+      }
+      if (dirty === 'mark') {
+        try {
+          await this.local.markDirty?.()
+        } catch {
+          // 标记失败不影响本地保存；只是下次可能退回服务端版本
+        }
+      }
+    })
+    this.mirrorQueue = run.catch(() => {})
+    return run
+  }
+
+  private async mirrorSuccessful(task: () => Promise<void>): Promise<void> {
+    try {
+      await this.queueMirror(task, 'clear')
+    } catch (e) {
+      console.warn('[词库] 镜像到 IndexedDB 失败', e)
+    }
+  }
 
   takeNotice(): { message: string; needsSave?: boolean } | null {
     const n = this.notice
@@ -535,16 +628,8 @@ export class HybridVocabRepo implements VocabRepoPort {
         if (r?.updatedAt) this.revision = r.updatedAt
         this.revisionKnown = true
         // 镜像到 IndexedDB：SQLite 文件损坏/服务起不来时还有本机一份。
-        // 这次服务端写成功了，清掉之前失败留下的“未同步”标记。
-        void this.writeLocalMirror(payload)
-          .then(async () => {
-            try {
-              await this.local.clearDirty?.()
-            } catch {
-              // 清标记失败不影响已成功的服务端保存
-            }
-          })
-          .catch((e) => console.warn('[词库] 镜像到 IndexedDB 失败', e))
+        // 串行化并等写完：这次服务端写成功了，清掉之前失败留下的“未同步”标记。
+        await this.mirrorSuccessful(() => this.writeLocalMirror(payload))
         return
       } catch (e) {
         if (e instanceof StoreConflictError) {
@@ -585,8 +670,7 @@ export class HybridVocabRepo implements VocabRepoPort {
       if (sameLibrary(merged, serverLib)) {
         // 本页没有服务端缺少的内容（或都已被墓碑删掉）：直接用服务端版本。
         const serverPayload = await serializeVocabPayload(serverLib)
-        await this.writeLocalMirror(serverPayload)
-        await this.local.clearDirty?.()
+        await this.mirrorSuccessful(() => this.writeLocalMirror(serverPayload))
         return true
       }
       const mergedPayload = await serializeVocabPayload(merged)
@@ -602,8 +686,7 @@ export class HybridVocabRepo implements VocabRepoPort {
       )
       if (r?.updatedAt) this.revision = r.updatedAt
       this.revisionKnown = true
-      await this.writeLocalMirror(mergedPayload)
-      await this.local.clearDirty?.()
+      await this.mirrorSuccessful(() => this.writeLocalMirror(mergedPayload))
       console.warn('[词库] 与服务器版本冲突，已自动合并并保存')
       return true
     } catch (e) {
@@ -614,12 +697,7 @@ export class HybridVocabRepo implements VocabRepoPort {
 
   /** 服务端写不成时把这一版留在本地并置脏：刷新后还能合并回来。 */
   private async preserveLocal(payload: VocabPayload): Promise<void> {
-    await this.writeLocalMirror(payload)
-    try {
-      await this.local.markDirty?.()
-    } catch {
-      // 标记失败不影响本地保存；只是下次可能退回服务端版本
-    }
+    await this.queueMirror(() => this.writeLocalMirror(payload), 'mark')
   }
 
   async listSnapshots(): Promise<VocabSnapshot[]> {
