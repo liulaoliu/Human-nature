@@ -9,9 +9,10 @@
  * v14 补答题事件去重索引（老库从没建过，导致每次整份同步都重复追加）；
  * v15 给目录分页 / 标题搜索建索引；v16 把它补成真正的覆盖索引（v15 漏了建立/更新时间列）；
  * v17 给语言点投影的句子查询建复合索引。
+ * v18 词库主存从单行大 JSON 拆成按 item / 篇条目 / 句子 / 墓碑的规范化表 + delta。
  */
 
-export const SCHEMA_VERSION = 17
+export const SCHEMA_VERSION = 18
 
 export const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS vocab (
@@ -608,4 +609,50 @@ export const SCHEMA_V17 = `
 CREATE INDEX IF NOT EXISTS idx_lang_points_article_sentence ON lang_points(
   article_id, sentence_id, ordinal, id, source, structure, grammar, at
 );
+`
+
+/**
+ * v18：词库主存规范化（按 item 存，不再每次评分把 24MB JSON 整库解压/解析/重压）。
+ *
+ * - `vocab` 旧表保留作 v17 之前迁移来源 / 排错，v18 起写入只走下面这些表；
+ * - `vocab_meta` 存顶层额外字段（`schemaVersion` 等）和三个可选区块是否存在，
+ *   组装 `GET /vocab` 时按原形状还原；
+ * - 各表 `ordinal` 保留数组顺序，delta 新条目追加到末尾（顺序变化走整库 PUT）；
+ * - `vocab_snapshots` 仍是完整 JSON 压缩快照，只按周期/整库 PUT / 迁移触发。
+ */
+export const SCHEMA_V18 = `
+CREATE TABLE IF NOT EXISTS vocab_meta (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  updated_at TEXT NOT NULL,
+  item_count INTEGER NOT NULL,
+  top_payload TEXT NOT NULL DEFAULT '{}',
+  content_hash TEXT NOT NULL DEFAULT '',
+  has_article_entries INTEGER NOT NULL DEFAULT 0,
+  has_sentence_texts INTEGER NOT NULL DEFAULT 0,
+  has_tombstones INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS vocab_items (
+  id TEXT PRIMARY KEY,
+  ordinal INTEGER NOT NULL,
+  payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_vocab_items_ordinal ON vocab_items(ordinal);
+CREATE TABLE IF NOT EXISTS vocab_article_entries (
+  entry_key TEXT PRIMARY KEY,
+  article_id TEXT NOT NULL DEFAULT '',
+  lemma TEXT NOT NULL DEFAULT '',
+  ordinal INTEGER NOT NULL,
+  payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_vocab_article_entries_ordinal ON vocab_article_entries(ordinal);
+CREATE TABLE IF NOT EXISTS vocab_sentence_texts (
+  key TEXT PRIMARY KEY,
+  text TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS vocab_tombstones (
+  key TEXT PRIMARY KEY,
+  ordinal INTEGER NOT NULL,
+  payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_vocab_tombstones_ordinal ON vocab_tombstones(ordinal);
 `

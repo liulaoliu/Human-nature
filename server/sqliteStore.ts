@@ -1,4 +1,5 @@
 import { chmodSync, mkdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { gunzipSync, gzip, gzipSync } from 'node:zlib'
@@ -35,6 +36,18 @@ import {
 } from './sqliteLearning.ts'
 import { list, nowIso, text, tx } from './sqliteUtil.ts'
 import { rebuildVocabProjection } from './sqliteVocab.ts'
+import {
+  VocabConflictError,
+  applyVocabDelta,
+  clearVocabStorage,
+  isEmptyDelta,
+  nextVocabUpdatedAt,
+  parseVocabDelta,
+  readVocabContentHash,
+  readVocabLibrary,
+  readVocabStoredMeta,
+  writeVocabLibraryNormalized,
+} from './vocabStorage.ts'
 import {
   deleteArticleProjection,
   rebuildArticleProjection,
@@ -84,25 +97,9 @@ export { ensureSchema } from './sqliteMigrations.ts'
 const SNAP_KEEP = 5
 
 /**
- * 写词库时的版本冲突（另一个标签页/工具已经改过）。
- *
- * 为什么要有：前端持有的是**整份**词库，任何一次保存都是全量覆盖。没有版本校验时，
- * 一个开着没刷新的旧标签页只要点一下，就能把别处刚修好的几百条改动静默抹掉
- * （2026-10-22 真实事故：修到 8306 条，被 20:12 的旧页面写成 8302）。
+ * 词库保存：v18 起主存是 `vocab_items` 等规范化表（见 vocabStorage.ts），
+ * 旧 `vocab` 单行大 JSON 只用于 v17 及以前的迁移来源。
  */
-export class VocabConflictError extends Error {
-  code: string
-  updatedAt: string
-  count: number
-
-  constructor(updatedAt: string, count: number) {
-    super(`词库已被其它页面改过（服务器 ${count} 条，${updatedAt}）`)
-    this.name = 'VocabConflictError'
-    this.code = 'VOCAB_CONFLICT'
-    this.updatedAt = updatedAt
-    this.count = count
-  }
-}
 
 /**
  * 历史表 / 主表统一压成 gzip BLOB 再存：同样的 JSON，16MB → 约 1.5MB。
@@ -143,17 +140,8 @@ function nextSnapshotAt(db: DatabaseSync): string {
   return `${at}:${Math.random().toString(36).slice(2, 8)}`
 }
 
-/**
- * 版本号必须严格递增：乐观锁拿 `updated_at` 当令牌，同一毫秒里连存两次
- * 会得到两个相同的令牌，旧客户端就能蒙混过关。宁可变慢 1ms。
- */
-function nextUpdatedAt(db: DatabaseSync): string {
-  const prev = db.prepare('SELECT updated_at FROM vocab WHERE id = 1').get()
-  const prevAt = prev ? String(prev.updated_at) : ''
-  const now = nowIso()
-  if (!prevAt) return now
-  return now > prevAt ? now : new Date(Date.parse(prevAt) + 1).toISOString()
-}
+/** 版本号必须严格递增：乐观锁拿 `updated_at` 当令牌，同一毫秒连存两次会撞令牌。 */
+export { VocabConflictError }
 
 function parsePayload(payload: unknown): unknown {
   return JSON.parse(String(payload))
@@ -279,6 +267,10 @@ export interface Store {
   listSnapshots(): { at: string; count: number }[]
   loadSnapshot(at: string): unknown
   saveVocab(lib: unknown, opts?: { baseUpdatedAt?: string }): Promise<{ updatedAt: string; count: number }>
+  saveVocabDelta(
+    delta: unknown,
+    opts: { baseUpdatedAt?: string },
+  ): Promise<{ updatedAt: string; count: number }>
   migrateVocab(lib: unknown): { migrated: boolean; value: unknown }
   clearVocab(): void
   loadLearning(): LearningOut
@@ -360,6 +352,8 @@ export function openStore(dbPath: string): Store | null {
     } catch {
       // Windows 忽略权限位
     }
+    /** GET /vocab 的组装 JSON 缓存；规范化表按 updatedAt/count 变更后自动失效。 */
+    let vocabJsonCache: { updatedAt: string; count: number; json: string } | null = null
 
     const store: Store = {
       path: dbPath,
@@ -379,29 +373,29 @@ export function openStore(dbPath: string): Store | null {
         }
       },
       loadVocab() {
-        const row = db.prepare('SELECT payload FROM vocab WHERE id = 1').get()
-        return row ? parsePayload(unpackPayload(row.payload)) : null
+        return readVocabLibrary(db)
       },
       /**
-       * 词库的**原始 JSON 文本** + 版本号（不 parse）。
-       *
-       * `GET /vocab` 走这条：以前是「服务端 parse 16MB → 再 stringify 16MB」，
-       * 一次首屏白烧 ~240ms CPU。响应体本来就等于库里存的这段 JSON，
-       * 直接拼成 `{"ok":true,"value":<这段>,…}` 发出去即可。
+       * `GET /vocab` 用的完整 JSON + 版本号：规范化表组装后按 (updatedAt,count) 缓存，
+       * 同一版本重复翻页 / 重连不重复 stringify；delta 写入后首次 GET 才重新组装。
        */
       loadVocabJson() {
-        const row = db.prepare('SELECT payload, updated_at, item_count FROM vocab WHERE id = 1').get()
-        if (!row) return { json: null, updatedAt: null, count: 0 }
-        return {
-          json: unpackPayload(row.payload),
-          updatedAt: String(row.updated_at),
-          count: Number(row.item_count),
+        const meta = readVocabStoredMeta(db)
+        if (!meta) return { json: null, updatedAt: null, count: 0 }
+        if (
+          vocabJsonCache &&
+          vocabJsonCache.updatedAt === meta.updatedAt &&
+          vocabJsonCache.count === meta.count
+        ) {
+          return { json: vocabJsonCache.json, updatedAt: meta.updatedAt, count: meta.count }
         }
+        const json = JSON.stringify(readVocabLibrary(db))
+        vocabJsonCache = { updatedAt: meta.updatedAt, count: meta.count, json }
+        return { json, updatedAt: meta.updatedAt, count: meta.count }
       },
       /** 词库的版本号（= 最后一次保存时间）与条数；乐观锁靠它判断「客户端看到的是不是最新」。 */
       vocabMeta() {
-        const row = db.prepare('SELECT item_count, updated_at FROM vocab WHERE id = 1').get()
-        return row ? { updatedAt: String(row.updated_at), count: Number(row.item_count) } : null
+        return readVocabStoredMeta(db)
       },
       listSnapshots() {
         return db
@@ -414,78 +408,93 @@ export function openStore(dbPath: string): Store | null {
         return row ? parsePayload(unpackPayload(row.payload)) : null
       },
       /**
-       * 保存词库。`baseUpdatedAt` 是客户端**读到的那一版**：传了就必须和服务器当前版本一致，
-       * 否则抛 VocabConflictError（不传 = 强制写，留给迁移/工具脚本用）。
-       *
-       * 为什么是 async：17MB 的词库压一次 gzip 要 277ms，以前不仅同步压，一次保存还要压两遍
-       * （上一版 + 新快照），等于把事件循环堵近 1 秒，
-       * 这期间 `/api/tts`、静态资源、下一次保存全部排队。
-       * 现在：
-       *   - 压缩挪到事务**外面**、用异步 gzip（跑在 libuv 线程池里，不堵主线程）；
-       *   - 「内容没变」的快路径先解压上一版比字符串，压根不压（自动补全 effect 重跑时很常见）。
+       * 整库保存（导入 / 备份恢复 / 客户端冲突兜底）。保留给非增量场景：
+       * 压缩放事务外用异步 gzip，写入规范化表，并强制留一版快照。
        */
       async saveVocab(lib, opts = {}) {
         assertLibrary(lib)
         const payload = JSON.stringify(lib)
         const count = lib.items.length
         const base = opts.baseUpdatedAt ? String(opts.baseUpdatedAt) : ''
-        const selectPrev = db.prepare('SELECT payload, item_count, updated_at FROM vocab WHERE id = 1')
+        const contentHash = createHash('sha256').update(payload).digest('hex')
 
-        // ---- 事务外：判冲突 / 判「没变」/ 备好压缩结果 ----
-        const prevRow = selectPrev.get()
-        if (base && prevRow && String(prevRow.updated_at) !== base) {
-          throw new VocabConflictError(String(prevRow.updated_at), Number(prevRow.item_count))
+        const before = readVocabStoredMeta(db)
+        if (base && before && before.updatedAt !== base) {
+          throw new VocabConflictError(before.updatedAt, before.count)
         }
-        let prevRaw: string | null = null
-        if (prevRow) {
-          try {
-            prevRaw = unpackPayload(prevRow.payload)
-          } catch {
-            prevRaw = null // 旧 payload 坏了：照常写新的，别让脏数据挡住这次保存
-          }
-        }
-        // 内容没变就别再全量重建派生表/写快照（自动补全 effect 重跑时很常见）。
-        if (prevRow && prevRaw === payload) {
-          return { updatedAt: String(prevRow.updated_at), count: Number(prevRow.item_count) }
-        }
+        // 内容没变就别再全量重建/写快照（自动补全 effect 重跑时很常见）。
+        if (before && readVocabContentHash(db) === contentHash) return before
         const packed = await gzipAsync(Buffer.from(payload, 'utf8'), { level: 6 })
 
         const out = tx(db, () => {
-          // 事务里重读一次：上面读完之后可能有人写过了
-          const prev = selectPrev.get()
-          if (base && prev && String(prev.updated_at) !== base) {
-            throw new VocabConflictError(String(prev.updated_at), Number(prev.item_count))
+          const prev = readVocabStoredMeta(db)
+          if (base && prev && prev.updatedAt !== base) {
+            throw new VocabConflictError(prev.updatedAt, prev.count)
           }
-          const at = nextUpdatedAt(db)
-          // 旧 payload 坏了就退回全量重建，别让一次脏数据把这次保存也拖垮。
-          let prevLib
-          if (prev) {
-            try {
-              prevLib = parsePayload(unpackPayload(prev.payload))
-            } catch {
-              prevLib = undefined
-            }
-          } else {
-            prevLib = null
-          }
-          db.prepare(
-            'INSERT OR REPLACE INTO vocab (id, payload, item_count, updated_at) VALUES (1, ?, ?, ?)',
-          ).run(packed, count, at)
-          // 快照直接复用主表这次压缩结果：一次保存只付一次 gzip 的代价
+          if (prev && readVocabContentHash(db) === contentHash) return prev
+          const at = nextVocabUpdatedAt(db)
+          writeVocabLibraryNormalized(db, lib, { updatedAt: at, count, contentHash })
           db.prepare('INSERT OR REPLACE INTO vocab_snapshots (at, payload, item_count) VALUES (?, ?, ?)').run(
             nextSnapshotAt(db),
             packed,
             count,
           )
           pruneSnapshots(db)
-          rebuildVocabProjection(db, lib, prevLib)
+          rebuildVocabProjection(db, lib)
           return { updatedAt: at, count }
         })
-        // 一次保存写 16MB，WAL 会跟着涨；PASSIVE 不阻塞读，顺手把能并的并回去。
         try {
           db.exec('PRAGMA wal_checkpoint(PASSIVE)')
         } catch {
-          // 有别的连接在读时 checkpoint 可能被拒，下次保存再试，不影响这次写入
+          // 有别的连接在读时 checkpoint 可能被拒，下次保存再试
+        }
+        return out
+      },
+      /**
+       * 增量保存（PATCH /vocab/delta）：只写变化条目 + 单条投影更新，
+       * 不整库 parse/stringify/gzip；快照按 10 分钟间隔节流。
+       */
+      async saveVocabDelta(input, opts = {}) {
+        const delta = parseVocabDelta(input)
+        const base = opts.baseUpdatedAt ? String(opts.baseUpdatedAt) : ''
+        if (!base) throw new Error('词库增量保存缺少 baseUpdatedAt')
+        const before = readVocabStoredMeta(db)
+        if (!before) throw new VocabConflictError('', 0)
+        if (before.updatedAt !== base) throw new VocabConflictError(before.updatedAt, before.count)
+        if (isEmptyDelta(delta)) return before
+
+        const out = tx(db, () => {
+          const prev = readVocabStoredMeta(db)
+          if (!prev) throw new VocabConflictError('', 0)
+          if (prev.updatedAt !== base) throw new VocabConflictError(prev.updatedAt, prev.count)
+          const at = nextVocabUpdatedAt(db)
+          return applyVocabDelta(db, delta, at)
+        })
+
+        // 快照节流：没有快照或距上一版 ≥ 10 分钟才组装整库压一份。
+        try {
+          const last = db.prepare('SELECT at FROM vocab_snapshots ORDER BY at DESC LIMIT 1').get()
+          const lastMs = last ? Date.parse(String(last.at).slice(0, 24)) : NaN
+          if (!Number.isFinite(lastMs) || Date.now() - lastMs >= SNAPSHOT_MIN_INTERVAL_MS) {
+            const snapshotJson = JSON.stringify(readVocabLibrary(db))
+            const packed = await gzipAsync(Buffer.from(snapshotJson, 'utf8'), { level: 6 })
+            tx(db, () => {
+              const nowLast = db.prepare('SELECT at FROM vocab_snapshots ORDER BY at DESC LIMIT 1').get()
+              if (nowLast && String(nowLast.at) === (last ? String(last.at) : '')) {
+                db.prepare(
+                  'INSERT OR REPLACE INTO vocab_snapshots (at, payload, item_count) VALUES (?, ?, ?)',
+                ).run(nextSnapshotAt(db), packed, out.count)
+                pruneSnapshots(db)
+              }
+            })
+          }
+        } catch (e) {
+          console.warn('[sqlite] 词库增量快照失败：', e instanceof Error ? e.message : e)
+        }
+        try {
+          db.exec('PRAGMA wal_checkpoint(PASSIVE)')
+        } catch {
+          // ignore
         }
         return out
       },
@@ -496,15 +505,13 @@ export function openStore(dbPath: string): Store | null {
       migrateVocab(lib) {
         assertLibrary(lib)
         const at = nowIso()
-        const payload = JSON.stringify(lib)
         const count = lib.items.length
+        const payload = JSON.stringify(lib)
         const packed = packPayload(payload)
+        const contentHash = createHash('sha256').update(payload).digest('hex')
         return tx(db, () => {
-          const existing = db.prepare('SELECT payload FROM vocab WHERE id = 1').get()
-          if (existing) return { migrated: false, value: parsePayload(unpackPayload(existing.payload)) }
-          db.prepare(
-            'INSERT INTO vocab (id, payload, item_count, updated_at) VALUES (1, ?, ?, ?)',
-          ).run(packed, count, at)
+          if (readVocabStoredMeta(db)) return { migrated: false, value: readVocabLibrary(db) }
+          writeVocabLibraryNormalized(db, lib, { updatedAt: at, count, contentHash })
           db.prepare('INSERT OR REPLACE INTO vocab_snapshots (at, payload, item_count) VALUES (?, ?, ?)').run(
             nextSnapshotAt(db),
             packed,
@@ -516,9 +523,10 @@ export function openStore(dbPath: string): Store | null {
       },
       clearVocab() {
         tx(db, () => {
-          db.prepare('DELETE FROM vocab WHERE id = 1').run()
+          clearVocabStorage(db)
           rebuildVocabProjection(db, null)
         })
+        vocabJsonCache = null
       },
       loadLearning() {
         // 客户端视图只回最近 5000 条答题事件（前端本来也只留这么多）；

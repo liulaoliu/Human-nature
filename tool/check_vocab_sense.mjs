@@ -41,12 +41,6 @@ if (!existsSync(dbPath)) {
 
 const { DatabaseSync } = await import('node:sqlite')
 const db = new DatabaseSync(dbPath, { readOnly: true })
-const row = db.prepare('SELECT payload FROM vocab WHERE id = 1').get()
-db.close()
-if (!row) {
-  console.log('[vocab-sense] 库里还没有词库，跳过')
-  process.exit(0)
-}
 
 /**
  * `vocab.payload` 现在统一存 gzip BLOB（省磁盘），也兼容老库存的明文 TEXT。
@@ -59,7 +53,31 @@ function decodePayload(payload) {
   return buf.toString('utf8')
 }
 
-const items = JSON.parse(decodePayload(row.payload)).items ?? []
+let items
+const hasNormalized = db
+  .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vocab_meta'")
+  .get()
+if (hasNormalized) {
+  const meta = db.prepare('SELECT 1 FROM vocab_meta WHERE id = 1').get()
+  if (!meta) {
+    db.close()
+    console.log('[vocab-sense] 库里还没有词库，跳过')
+    process.exit(0)
+  }
+  items = db
+    .prepare('SELECT payload FROM vocab_items ORDER BY ordinal ASC')
+    .all()
+    .map((r) => JSON.parse(String(r.payload)))
+} else {
+  const row = db.prepare('SELECT payload FROM vocab WHERE id = 1').get()
+  if (!row) {
+    db.close()
+    console.log('[vocab-sense] 库里还没有词库，跳过')
+    process.exit(0)
+  }
+  items = JSON.parse(decodePayload(row.payload)).items ?? []
+}
+db.close()
 
 const CLASS = {
   n: 'n', noun: 'n',

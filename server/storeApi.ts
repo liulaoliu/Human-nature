@@ -157,9 +157,28 @@ export async function handleStoreApi(
       return
     }
 
+    if (path === '/vocab/meta' && method === 'GET') {
+      const meta = store.vocabMeta()
+      sendJson(res, 200, {
+        ok: true,
+        updatedAt: meta?.updatedAt ?? null,
+        count: meta?.count ?? 0,
+      })
+      return
+    }
+
     if (path === '/vocab' && method === 'GET') {
-      // 不 parse、不重新 stringify：直接把库里那段 JSON 拼进响应（少 ~240ms CPU），再 gzip
       const { json, updatedAt, count } = store.loadVocabJson()
+      const etag = updatedAt ? `"vocab-${updatedAt}-${count}"` : '"vocab-empty"'
+      if (req.headers['if-none-match'] === etag) {
+        res.statusCode = 304
+        res.setHeader('ETag', etag)
+        res.setHeader('Cache-Control', 'no-store')
+        res.end()
+        return
+      }
+      res.setHeader('ETag', etag)
+      // 规范化表组装好后的 JSON 直接拼进响应，再 gzip
       const body =
         '{"ok":true,"value":' + (json === null ? 'null' : json) +
         ',"updatedAt":' + JSON.stringify(updatedAt) +
@@ -180,6 +199,32 @@ export async function handleStoreApi(
       } catch (e) {
         // VocabConflictError 是 store 层抛出的具体类型，用 instanceof 收窄（规范 §4.1
         // 禁止把 unknown 当 any 用，`.code` 直接访问会绕过类型检查）。
+        if (e instanceof VocabConflictError) {
+          sendJson(res, 409, { ok: false, error: e.message, updatedAt: e.updatedAt, count: e.count })
+          return
+        }
+        throw e
+      }
+      return
+    }
+
+    if (path === '/vocab/delta' && method === 'PATCH') {
+      const body = await readJson(req)
+      const bodyRec =
+        body && typeof body === 'object' && !Array.isArray(body)
+          ? (body as Record<string, unknown>)
+          : null
+      const baseHeader = req.headers['x-vocab-base']
+      const base =
+        typeof bodyRec?.baseUpdatedAt === 'string'
+          ? bodyRec.baseUpdatedAt
+          : typeof baseHeader === 'string'
+            ? baseHeader
+            : undefined
+      try {
+        const out = await store.saveVocabDelta(body, { baseUpdatedAt: base })
+        sendJson(res, 200, { ok: true, ...out })
+      } catch (e) {
         if (e instanceof VocabConflictError) {
           sendJson(res, 409, { ok: false, error: e.message, updatedAt: e.updatedAt, count: e.count })
           return

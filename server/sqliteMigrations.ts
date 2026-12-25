@@ -13,6 +13,7 @@ import {
   SCHEMA_V15,
   SCHEMA_V16,
   SCHEMA_V17,
+  SCHEMA_V18,
   SCHEMA_VERSION,
 } from './sqliteSchema.ts'
 import {
@@ -24,6 +25,7 @@ import {
   rebuildAllProjections,
 } from './sqliteProjection.ts'
 import { list, nowIso, text, tx } from './sqliteUtil.ts'
+import { migrateLegacyVocabToNormalized } from './vocabStorage.ts'
 import { isRecord } from './types/guards.ts'
 
 /**
@@ -205,6 +207,16 @@ export function ensureSchema(db: DatabaseSync): number {
     // 让 `EXISTS (...)` 从回表变覆盖（投影 120.6 → 87.5ms）。
     tx(db, () => { db.exec(SCHEMA_V17); db.exec('PRAGMA user_version = 17') })
     version = 17
+  }
+  if (version < 18) {
+    // 词库主存从单行大 JSON 拆成按 item/篇条目/句子/墓碑的规范化表；
+    // 旧 vocab.payload 在同一事务里迁移，updated_at 令牌原样保留。
+    tx(db, () => {
+      db.exec(SCHEMA_V18)
+      migrateLegacyVocabToNormalized(db)
+      db.exec('PRAGMA user_version = 18')
+    })
+    version = 18
   }
   return version
 }

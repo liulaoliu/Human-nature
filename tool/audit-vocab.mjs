@@ -309,13 +309,29 @@ async function main() {
   }
   const { DatabaseSync } = await import('node:sqlite')
   const db = new DatabaseSync(DB, { readOnly: !fix })
-  const row = db.prepare('SELECT payload FROM vocab WHERE id = 1').get()
-  if (!row) {
-    console.error('vocab 表里没有 payload（id=1）')
-    process.exit(1)
+  const hasNormalized = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vocab_meta'")
+    .get()
+  let items = []
+  if (hasNormalized) {
+    const meta = db.prepare('SELECT 1 FROM vocab_meta WHERE id = 1').get()
+    if (!meta) {
+      console.error('vocab_meta 里还没有词库')
+      process.exit(1)
+    }
+    items = db
+      .prepare('SELECT payload FROM vocab_items ORDER BY ordinal ASC')
+      .all()
+      .map((r) => JSON.parse(String(r.payload)))
+  } else {
+    const row = db.prepare('SELECT payload FROM vocab WHERE id = 1').get()
+    if (!row) {
+      console.error('vocab 表里没有 payload（id=1）')
+      process.exit(1)
+    }
+    const lib = JSON.parse(decodePayload(row.payload))
+    items = Array.isArray(lib.items) ? lib.items : []
   }
-  const lib = JSON.parse(decodePayload(row.payload))
-  const items = Array.isArray(lib.items) ? lib.items : []
 
   const renameWrong = [] // A
   const posMismatch = [] // B

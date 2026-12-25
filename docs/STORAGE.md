@@ -21,7 +21,7 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
 
 | 数据 | 主存 | 兜底 | 说明 |
 |---|---|---|---|
-| 词库（生词 / 语言点 / 复习状态） | `data/xueba.db` 的 `vocab` + `vocab_snapshots` | IndexedDB `shadowing-vocab` | 唯一资产，优先迁 |
+| 词库（生词 / 语言点 / 复习状态） | `data/xueba.db` 的 `vocab_items` 等规范化表 + `vocab_snapshots`（旧 `vocab` 单行仅作 v17 迁移来源） | IndexedDB `shadowing-vocab` | 唯一资产，优先迁 |
 | 已保存文章（正文 / 句子 / 翻译） | `data/xueba.db` 的 `articles` | IndexedDB `shadowing-reader` | 文本，第二优先 |
 | 速读复读录音 | IndexedDB `reader-repeat` | 无 | 每句只留最新一条；key = 文章标识 + 句 id，带 `sentenceText` 文本戳；**不进整库备份**（暂无单条导出入口） |
 | 校准 / 改过的正文 | localStorage | 无 | 一篇几个数字 / 几十 KB，同步接口更简单，暂不迁 |
@@ -71,6 +71,15 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
        └ 全部走原来的 IndexedDB 实现
 ```
 
+- 词库主存（schema v18，2026-12-25）：从单行 `vocab.payload`（24MB JSON）拆成
+  `vocab_items` / `vocab_article_entries` / `vocab_sentence_texts` / `vocab_tombstones` +
+  `vocab_meta`（顶层字段、可选区块 presence、整库 PUT 内容哈希）；v17→v18 迁移前自动备份，
+  旧 `updated_at` 令牌原样保留。`GET /vocab` 仍组装完整词库（按版本缓存 JSON），并支持
+  `ETag` / `If-None-Match` 304；`GET /vocab/meta` 只回 `{ updatedAt, count }`。
+  单条评分走 `PATCH /vocab/delta`（`baseUpdatedAt` + upserts/removes + 可选 articleEntries /
+  sentenceTexts / tombstones 增量），只改变化行与单条 `words` 投影，不再整库 parse/stringify/gzip；
+  整库 `PUT /vocab` 留给导入/备份/冲突兜底，并保留「内容哈希相同不重复写」快路径。
+  delta 快照按 10 分钟间隔节流（整库 PUT / 迁移强制留一版），避免连续评分堆满 5 版 24MB 快照。
 - 词库镜像（2026-12-25 起）在 IndexedDB 里存带格式标记的
   `{ format: 'vocab-blob-v1', value: Blob | 对象, count, at }`（`IdbVocabRepo.saveSerialized`），
   快照同样带标记并**按 10 分钟节流**（首版必留，连续评分不双写 26MB）；旧的无标记 Blob /
