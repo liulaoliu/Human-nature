@@ -121,7 +121,8 @@ export function useArticleImport({
         text: cleaned,
         paragraphs: seg.paragraphs,
         sentences: seg.sentences,
-        updatedAt: new Date().toISOString(),
+        // 同一批文件用同一个时间戳：否则跨毫秒时目录顺序会随系统时钟抖动
+        updatedAt: new Date(now).toISOString(),
       }
       await repo.current?.save(article)
       added.push(article)
@@ -176,7 +177,7 @@ export function useArticleImport({
           text: cleaned,
           paragraphs: seg.paragraphs,
           sentences: seg.sentences,
-          updatedAt: new Date().toISOString(),
+          updatedAt: new Date(now).toISOString(),
         }
         await repo.current?.save(article)
         added.push(article)
