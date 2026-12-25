@@ -59,17 +59,73 @@ function* referencedKeyList(library: VocabLibrary): Generator<string> {
   }
 }
 
-/** 收集全库所有句子原文；同一键文本不一致时记为冲突，冲突键保留各自原文、不进共享表。 */
-function collect(library: VocabLibrary): { texts: Map<string, string>; conflicts: Set<string> } {
-  const texts = new Map<string, string>()
-  const conflicts = new Set<string>()
-  for (const [key, text] of Object.entries(library.sentenceTexts ?? {})) {
-    if (!key || typeof text !== 'string') continue
-    addText(texts, conflicts, key, text)
+interface SharedTable {
+  texts: Map<string, string>
+  conflicts: Set<string>
+}
+
+function createTable(): SharedTable {
+  return { texts: new Map(), conflicts: new Set() }
+}
+
+/** 把共享表里已有的一条放进收集表；坏键 / 非字符串跳过（同步 / 异步入参共用）。 */
+function addSharedEntry(table: SharedTable, key: string, text: unknown): void {
+  if (!key || typeof text !== 'string') return
+  addText(table.texts, table.conflicts, key, text)
+}
+
+function addRefToTable(table: SharedTable, ref: MaybeRef): void {
+  addRef(table.texts, table.conflicts, ref)
+}
+
+function dropConflicts(table: SharedTable): void {
+  for (const key of table.conflicts) table.texts.delete(key)
+}
+
+function pruneUnreferenced(table: SharedTable, referenced: Set<string>): void {
+  for (const key of [...table.texts.keys()]) {
+    if (!referenced.has(key)) table.texts.delete(key)
   }
-  for (const ref of librarySentenceRefs(library)) addRef(texts, conflicts, ref)
-  for (const key of conflicts) texts.delete(key)
-  return { texts, conflicts }
+}
+
+function compactItem(item: VocabLibrary['items'][number], table: SharedTable): VocabLibrary['items'][number] {
+  const source = stripRef(item.source, table.texts, table.conflicts)
+  const contexts = item.contexts?.map((ctx) => stripRef(ctx, table.texts, table.conflicts) as VocabContext)
+  if (source === item.source && contexts === item.contexts) return item
+  return { ...item, source, contexts }
+}
+
+function compactEntry(entry: ArticleVocabEntry, table: SharedTable): ArticleVocabEntry {
+  return stripRef(
+    entry as unknown as SentenceRef,
+    table.texts,
+    table.conflicts,
+  ) as unknown as ArticleVocabEntry
+}
+
+function assembleCompact(
+  library: VocabLibrary,
+  items: VocabLibrary['items'],
+  articleEntries: VocabLibrary['articleEntries'],
+  texts: Map<string, string>,
+): VocabLibrary {
+  return {
+    ...library,
+    items,
+    ...(articleEntries ? { articleEntries } : {}),
+    sentenceTexts: Object.fromEntries(texts),
+  }
+}
+
+/** 收集全库所有句子原文；同一键文本不一致时记为冲突，冲突键保留各自原文、不进共享表。 */
+function collect(library: VocabLibrary): SharedTable {
+  const table = createTable()
+  for (const [key, text] of Object.entries(library.sentenceTexts ?? {})) {
+    addSharedEntry(table, key, text)
+  }
+  for (const ref of librarySentenceRefs(library)) addRefToTable(table, ref)
+  dropConflicts(table)
+  return table
 }
 
 function referencedKeys(library: VocabLibrary): Set<string> {
@@ -103,31 +159,13 @@ function withoutUnusedTexts(library: VocabLibrary): VocabLibrary | null {
  * 没有任何可共享内容时返回原对象（保住引用，别让加载路径误判“有脏数据”）。
  */
 export function compactSentenceTexts(library: VocabLibrary): VocabLibrary {
-  const { texts, conflicts } = collect(library)
-  const referenced = referencedKeys(library)
-  for (const key of [...texts.keys()]) {
-    if (!referenced.has(key)) texts.delete(key)
-  }
-  if (!texts.size) return withoutUnusedTexts(library) ?? library
+  const table = collect(library)
+  pruneUnreferenced(table, referencedKeys(library))
+  if (!table.texts.size) return withoutUnusedTexts(library) ?? library
 
-  const items = library.items.map((item) => {
-    const source = stripRef(item.source, texts, conflicts)
-    const contexts = item.contexts?.map((ctx) => stripRef(ctx, texts, conflicts) as VocabContext)
-    if (source === item.source && contexts === item.contexts) return item
-    return { ...item, source, contexts }
-  })
-  const articleEntries = library.articleEntries?.map((entry) => {
-    const next = stripRef(entry as unknown as SentenceRef, texts, conflicts) as unknown as ArticleVocabEntry
-    if (next === entry) return entry
-    return next
-  })
-
-  return {
-    ...library,
-    items,
-    ...(articleEntries ? { articleEntries } : {}),
-    sentenceTexts: Object.fromEntries(texts),
-  }
+  const items = library.items.map((item) => compactItem(item, table))
+  const articleEntries = library.articleEntries?.map((entry) => compactEntry(entry, table))
+  return assembleCompact(library, items, articleEntries, table.texts)
 }
 
 export interface CompactSentenceTextsAsyncOptions {
@@ -158,37 +196,32 @@ export async function compactSentenceTextsAsync(
     last = now()
   }
 
-  const texts = new Map<string, string>()
-  const conflicts = new Set<string>()
+  const table = createTable()
   const shared = library.sentenceTexts ?? {}
   for (const [key, text] of Object.entries(shared)) {
-    if (key && typeof text === 'string') addText(texts, conflicts, key, text)
+    addSharedEntry(table, key, text)
     if (shouldYield()) await pause()
   }
   for (const ref of librarySentenceRefs(library)) {
-    addRef(texts, conflicts, ref)
+    addRefToTable(table, ref)
     if (shouldYield()) await pause()
   }
-  for (const key of conflicts) texts.delete(key)
+  dropConflicts(table)
 
   const referenced = new Set<string>()
   for (const key of referencedKeyList(library)) {
     referenced.add(key)
     if (shouldYield()) await pause()
   }
-  for (const key of [...texts.keys()]) {
-    if (!referenced.has(key)) texts.delete(key)
-  }
-  if (!texts.size) {
+  pruneUnreferenced(table, referenced)
+  if (!table.texts.size) {
     const cleaned = withoutUnusedTexts(library)
     return cleaned ?? library
   }
 
   const items: VocabLibrary['items'] = []
   for (const item of library.items) {
-    const source = stripRef(item.source, texts, conflicts)
-    const contexts = item.contexts?.map((ctx) => stripRef(ctx, texts, conflicts) as VocabContext)
-    items.push(source === item.source && contexts === item.contexts ? item : { ...item, source, contexts })
+    items.push(compactItem(item, table))
     if (shouldYield()) await pause()
   }
 
@@ -196,18 +229,12 @@ export async function compactSentenceTextsAsync(
   if (library.articleEntries) {
     articleEntries = []
     for (const entry of library.articleEntries) {
-      const next = stripRef(entry as unknown as SentenceRef, texts, conflicts) as unknown as ArticleVocabEntry
-      articleEntries.push(next === entry ? entry : next)
+      articleEntries.push(compactEntry(entry, table))
       if (shouldYield()) await pause()
     }
   }
 
-  return {
-    ...library,
-    items,
-    ...(articleEntries ? { articleEntries } : {}),
-    sentenceTexts: Object.fromEntries(texts),
-  }
+  return assembleCompact(library, items, articleEntries, table.texts)
 }
 
 /**

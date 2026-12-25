@@ -139,3 +139,93 @@ describe('compactSentenceTextsAsync：分片压缩', () => {
     expect(yields).toBeGreaterThan(0)
   })
 })
+
+
+/** 简单确定性 PRNG：用例失败时可复现，不依赖 Math.random。 */
+function rng(seed: number): () => number {
+  let s = seed >>> 0
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+    return s / 0x100000000
+  }
+}
+
+function pick<T>(rand: () => number, arr: readonly T[]): T {
+  return arr[Math.floor(rand() * arr.length)] as T
+}
+
+/** 随机词库：故意覆盖重复句、冲突句、孤立共享表、特殊字符、空字段与混合引用。 */
+function randomLibrary(seed: number) {
+  const rand = rng(seed)
+  const texts = ['The bank raised its rate.', 'He said "hi" \ ok', '中文句子 😀', 'line1\nline2', '  ', '']
+  const articles = ['art-1', 'art-2', '标题: 含特殊字符\u0000x']
+  const sids = ['s1', 's2', 's3', null, '']
+  const makeRef = (): { articleId: string; fileName: string | null; sentenceId: string | null; sentenceText: string } => {
+    const articleId = pick(rand, articles)
+    const sentenceId = pick(rand, sids)
+    return {
+      articleId,
+      fileName: rand() < 0.2 ? null : articleId,
+      sentenceId,
+      sentenceText: rand() < 0.85 ? pick(rand, texts) : '',
+    }
+  }
+  const n = Math.floor(rand() * 18)
+  const items = Array.from({ length: n }, (_, i) => {
+    const item = vocabItem({
+      id: `w${i}`,
+      word: `word${i}`,
+      lemma: `lemma${i}`,
+      source: rand() < 0.15 ? null : makeRef(),
+    })
+    if (rand() < 0.5) {
+      item.contexts = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => ({
+        ...makeRef(),
+        at: '2026-10-24T00:00:00.000Z',
+      }))
+    }
+    return item
+  })
+  const articleEntries = Array.from({ length: Math.floor(rand() * 8) }, (_, i) => ({
+    articleId: pick(rand, articles),
+    lemma: `lemma${Math.floor(rand() * Math.max(1, n))}`,
+    origin: 'manual' as const,
+    addedAt: `2026-10-24T00:00:0${i}.000Z`,
+    sentenceId: pick(rand, sids),
+    ...(rand() < 0.7 ? { sentenceText: pick(rand, texts) } : {}),
+  }))
+  const sentenceTexts: Record<string, string> = {}
+  const keyCount = Math.floor(rand() * 6)
+  for (let k = 0; k < keyCount; k++) {
+    const article = pick(rand, articles)
+    const sid = pick(rand, ['s1', 's2', 's3', 'missing'])
+    sentenceTexts[`${article}\u0000${sid}`] = pick(rand, texts)
+  }
+  if (rand() < 0.2) sentenceTexts.orphan = 'orphan text'
+  return {
+    ...createLibrary(),
+    items,
+    articleEntries,
+    sentenceTexts,
+  }
+}
+
+describe('sentenceTexts：同步 / 异步行内差分', () => {
+  it('随机词库（含冲突/孤立表/特殊字符）下两版结果完全一致、幂等且可 hydrate', async () => {
+    for (let seed = 1; seed <= 60; seed++) {
+      const lib = randomLibrary(seed)
+      const want = compactSentenceTexts(lib)
+      let tick = 0
+      const got = await compactSentenceTextsAsync(lib, {
+        budgetMs: 1,
+        now: () => tick++ * 2,
+        yieldNow: async () => {},
+      })
+      expect(got, `seed=${seed}`).toEqual(want)
+      if (want === lib) expect(got, `同引用 seed=${seed}`).toBe(lib)
+      // 两个实现从同一输入出发后续再压一遍也必须走同一条路。
+      expect(compactSentenceTexts(got), `二次压缩 seed=${seed}`).toEqual(compactSentenceTexts(want))
+      expect(hydrateSentenceTexts(got).items, `hydrate seed=${seed}`).toHaveLength(lib.items.length)
+    }
+  })
+})
