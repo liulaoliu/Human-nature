@@ -127,6 +127,8 @@ function props(over: Partial<ReaderToolbarProps> = {}): ReaderToolbarProps {
     onEyeChange: noop,
     confirmDelSave: false,
     onDeleteSave: noop,
+    confirmDeleteData: false,
+    onDeleteArticleData: noop,
     ...over,
   }
 }
@@ -302,6 +304,7 @@ describe('ReaderToolbar：阅读操作', () => {
       onOpenGoals: vi.fn(),
       onEnterEdit: vi.fn(),
       onDeleteSave: vi.fn(),
+      onDeleteArticleData: vi.fn(),
     }
     renderInRouter(<ReaderToolbar {...props({ hasDoc: true, savedId: 'saved:1', ...callbacks })} />)
     fireEvent.click(screen.getByRole('button', { name: '⚡ 速读' }))
@@ -313,7 +316,24 @@ describe('ReaderToolbar：阅读操作', () => {
     fireEvent.click(screen.getByRole('button', { name: '📌 目标' }))
     fireEvent.click(screen.getByRole('button', { name: '编辑正文' }))
     fireEvent.click(screen.getByRole('button', { name: '删除保存' }))
+    fireEvent.click(screen.getByRole('button', { name: '删除本篇文章数据' }))
     for (const fn of Object.values(callbacks)) expect(fn).toHaveBeenCalled()
+  })
+
+  it('删除本篇文章数据：未保存不显示；两步确认换文案', () => {
+    const onDeleteArticleData = vi.fn()
+    const { rerender } = renderInRouter(
+      <ReaderToolbar {...props({ hasDoc: true, onDeleteArticleData })} />,
+    )
+    expect(screen.queryByRole('button', { name: /删除本篇文章数据/ })).toBeNull()
+
+    rerender(
+      <ReaderToolbar
+        {...props({ hasDoc: true, savedId: 'saved:1', onDeleteArticleData, confirmDeleteData: true })}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '确认删除本篇文章数据' }))
+    expect(onDeleteArticleData).toHaveBeenCalled()
   })
 })
 

@@ -7,8 +7,14 @@ import type { ArticleOrigin, Sentence, SentenceLanguage } from '../../types/docu
 import type { BatchItemLike } from '../batchItem'
 import { useReaderDoc, type ReaderDoc } from './useReaderDoc'
 import { useArticleImport } from './useArticleImport'
+import { useArticleDataReset, type UseArticleDataResetParams } from './useArticleDataReset'
 
-export interface UseArticleWorkspaceParams {
+type ArticleResetDeps = Pick<
+  UseArticleDataResetParams,
+  'library' | 'persistNow' | 'learningData' | 'learningSetters' | 'writingHistory' | 'setWritingHistory'
+>
+
+export interface UseArticleWorkspaceParams extends ArticleResetDeps {
   articles: RefObject<ArticleRepoPort | null>
   batchMapRef: MutableRefObject<Record<string, BatchItemLike[]>>
   setBatch: Dispatch<SetStateAction<BatchItemLike[]>>
@@ -62,6 +68,12 @@ export function useArticleWorkspace({
   loadSavedById,
   setSaved,
   savedLoaded,
+  library,
+  persistNow,
+  learningData,
+  learningSetters,
+  writingHistory,
+  setWritingHistory,
 }: UseArticleWorkspaceParams) {
   const [edition, setEdition] = useState('全部')
   /** 有内容改动、需要（首次则建立记录）自动保存 */
@@ -123,6 +135,29 @@ export function useArticleWorkspace({
   })
 
   const { loadSaved, renameArticle } = docApi
+
+  const reset = useArticleDataReset({
+    articles,
+    doc,
+    setDoc,
+    savedId,
+    articleKey,
+    articleTitle,
+    articleBook,
+    articleOrigin,
+    sourceText,
+    saved,
+    markPersisted: docApi.markPersisted,
+    setPendingSave,
+    setBatch,
+    library,
+    persistNow,
+    learningData,
+    learningSetters,
+    writingHistory,
+    setWritingHistory,
+    flash,
+  })
 
   const { copyCleanupPrompt, createArticle, onImportFiles, onPickPdf, onPickEpub, markPaste } = useArticleImport({
     repo: articles,
@@ -186,6 +221,8 @@ export function useArticleWorkspace({
     setEdition,
     currentValue,
     confirmDelSave,
+    confirmDeleteData: reset.confirmDeleteData,
+    askDeleteArticleData: reset.askDeleteArticleData,
     editing,
     draft,
     setDraft,

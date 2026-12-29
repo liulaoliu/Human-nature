@@ -391,6 +391,16 @@ export async function handleStoreApi(
       return
     }
 
+    if (path === '/learning/purge-article' && method === 'POST') {
+      try {
+        const removed = store.purgeLearningForArticle(await readJson(req))
+        sendJson(res, 200, { ok: true, removed })
+      } catch (e) {
+        fail(res, 400, e instanceof Error ? e.message : '清理参数不对')
+      }
+      return
+    }
+
     if (path === '/learning/if-empty' && method === 'PUT') {
       sendJson(res, 200, { ok: true, ...store.migrateLearning(await readJson(req)) })
       return

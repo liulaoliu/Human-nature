@@ -97,6 +97,29 @@ describe('SqliteLearningRepo：正常读写', () => {
   })
 })
 
+describe('SqliteLearningRepo：按篇清理学习记录', () => {
+  it('purgeArticle：POST /learning/purge-article，带文章别名与被删词条 id', async () => {
+    health.mockResolvedValue(true)
+    request.mockResolvedValue({ ok: true, removed: 3 })
+    const repo = new SqliteLearningRepo()
+    const input = { articleIds: ['saved:A', 'A 篇'], itemIds: ['vocab:only-a'] }
+    await repo.purgeArticle?.(input)
+    expect(request).toHaveBeenCalledWith(
+      '/learning/purge-article',
+      { method: 'POST', body: JSON.stringify(input) },
+      undefined,
+      5000,
+    )
+  })
+
+  it('purgeArticle：服务不可用时抛错，不假装删了', async () => {
+    health.mockResolvedValue(false)
+    const repo = new SqliteLearningRepo()
+    await expect(repo.purgeArticle?.({ articleIds: ['saved:A'] })).rejects.toThrow('学习记录服务不可用')
+    expect(request).not.toHaveBeenCalled()
+  })
+})
+
 describe('SqliteLearningRepo：重建派生聚合', () => {
   it('rebuildDerived：POST /learning/rebuild-derived 并归一化返回', async () => {
     health.mockResolvedValue(true)

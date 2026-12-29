@@ -66,6 +66,7 @@ types ← core ← adapters ← reader
 | 生词浏览页筛选 ↔ URL query | `src/reader/browseQuery.ts` | 默认值不写；坏值回落；日期 / 选篇排序去重；`picked=all` / 空串语义分明 |
 | 生词浏览页的范围 / 类型 / 搜索 / 日期 / 状态筛选 | `src/core/vocabBrowse.ts` | 本篇 / 选篇归属走 `articleEntryViewsFrom`；日期 = 入库日 + `dayKeyLocal`（可多选）；状态复用 `isDue` / `isFresh`（待复习每分钟刷新）；搜索防抖 250ms 只影响 URL 同步；选篇 A4 走 `browseA4Rows`（按篇出行 + 篇内编号）；面板只收选择 + 渲染 |
 | 文章包（单篇 / 多篇导出） | `src/core/articlePackage.ts` | 只带选中篇的正文 / 词条 / 语言点 / 能归属到这篇的记录；全局统计（活动、学习时长、选词会话）不随单篇走。导入侧仍走「合并导入」，覆盖导入会被拒绝 |
+| 删除本篇文章数据（只留正文） | `src/core/articleReset.ts` + `src/reader/hooks/useArticleDataReset.ts` + `POST /api/store/learning/purge-article` | 纯函数三件套：`stripArticleToBody`（句子回默认态、去翻译/语法/语言点/金句/复习进度）、`stripArticleFromLibrary`（删按篇收录 + 指向这篇的 source/contexts/examples + 仅属于本篇的词条，写墓碑防旧备份复活）、`stripArticleFromLearning`（删按篇学习记录，并按被删词条清每日学词 / 词条错题 / 目标块进度；活动等全局统计不删）。归属键统一走 `articlePackageAliases`，引用同时看 `articleId` 与 `fileName`。钩子里先保存纯正文，再 `persistNow` 清词库、调仓储 purge SQLite（append-only 表也要真删），最后同步本地 setter / 清理待选；两步确认（3 秒）与「删除保存」一致 |
 | 日期键（今天/哪天） | `src/core/activity.ts` | `dayKeyLocal`（逻辑日，04:00 结算）/ `calendarDayKey`（日历日）；**不许自己拼**（R6） |
 | 学习记录「重建派生后对账」 | `src/core/learningCheck.ts` | 只比派生聚合（活动 / 题型统计），不比 `practice` 等原始记录（会把「还没同步」误报成差异） |
 | 回译（中译英）提示词 / 批改解析 / 原句对照 | `src/core/backTranslate.ts` | 原句只是参考，不是唯一答案；专名拼写差异 `deduct:false`。存档自包含，别在视图里另写一套解析 |

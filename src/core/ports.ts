@@ -135,6 +135,12 @@ export interface LearningRepoPort {
    * 服务端不支持时可以不实现（调用方按「做不到」处理，不报错）。
    */
   rebuildDerived?(): Promise<LearningData | null>
+  /**
+   * 按文章归属键（saved id / sourceKey / 标题）与被整条删除的词条 id，真正删掉
+   * SQLite 里的学习记录（含 append-only 的答题事件 / 回译 / 金句进度 / 错因状态）。
+   * 服务端不支持时可以不实现；离线下调用方仍会清本地缓存。
+   */
+  purgeArticle?(input: { articleIds: string[]; itemIds?: string[] }): Promise<void>
 }
 
 export interface VocabRepoPort {

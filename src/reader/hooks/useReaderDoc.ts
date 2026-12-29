@@ -180,6 +180,7 @@ export function useReaderDoc({
     deleteSaved: save.deleteSaved,
     askDeleteSave: save.askDeleteSave,
     renameArticle: save.renameArticle,
+    markPersisted: save.markPersisted,
     enterEdit: edit.enterEdit,
     applyEdit: edit.applyEdit,
     cancelEdit: edit.cancelEdit,

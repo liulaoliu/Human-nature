@@ -17,7 +17,7 @@ const vocabState = vi.hoisted(() => ({
   library: { schemaVersion: 1, items: [] as unknown[] },
 }))
 
-const articleState = vi.hoisted(() => ({ list: [] as unknown[] }))
+const articleState = vi.hoisted(() => ({ list: [] as unknown[], saved: [] as unknown[] }))
 
 vi.mock('../adapters/vocabRepo', () => ({
   createVocabRepo: () => ({
@@ -34,7 +34,9 @@ vi.mock('../adapters/articleRepo', () => ({
   createArticleRepo: () => ({
     list: async () => articleState.list,
     get: async (id: string) => (articleState.list as { id: string }[]).find((a) => a.id === id) ?? null,
-    save: async () => {},
+    save: async (a: unknown) => {
+      articleState.saved.push(a)
+    },
     remove: async () => {},
     reconcile: async () => {},
   }),
@@ -84,6 +86,7 @@ beforeEach(() => {
   restoreStorage = installFakeStorage()
   vocabState.saved = []
   vocabState.library = { schemaVersion: 1, items: [] }
+  articleState.saved = []
   const sentence = withLang('s1', 'He falls back on it.', ['fall back on — 转而依靠'])
   articleState.list = [
     {
@@ -133,6 +136,32 @@ describe('ReaderApp 集成', () => {
       await new Promise((r) => setTimeout(r, 30))
     })
     expect(vocabState.saved).toHaveLength(1)
+  })
+
+  it('删除本篇文章数据：两步确认后只留正文，并清掉词库里的这一篇数据', async () => {
+    render(<MemoryRouter><ReaderApp /></MemoryRouter>)
+    await waitFor(() => expect(vocabState.saved).toHaveLength(1))
+    // 自动补全先把这一句的语言点收进词库
+    expect(vocabState.saved[0]?.items.map((it) => it.word)).toContain('fall back on')
+
+    fireEvent.click(await screen.findByRole('button', { name: '删除本篇文章数据' }))
+    expect(articleState.saved).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: '确认删除本篇文章数据' }))
+
+    await waitFor(() => expect(articleState.saved).toHaveLength(1))
+    const saved = articleState.saved[0] as {
+      sentences: { translation: string | null; languages?: unknown[] }[]
+      golden?: unknown
+    }
+    expect(saved.sentences[0]?.translation).toBeNull()
+    expect(saved.sentences[0]).not.toHaveProperty('languages')
+    expect(saved).not.toHaveProperty('golden')
+
+    await waitFor(() => expect(vocabState.saved.length).toBeGreaterThanOrEqual(2))
+    const lib = vocabState.saved.at(-1) as { items: { word: string }[]; articleEntries?: unknown[] }
+    expect(lib.items.map((it) => it.word)).not.toContain('fall back on')
+    expect(lib.articleEntries ?? []).toEqual([])
+    await waitFor(() => expect(screen.getByRole('button', { name: '删除本篇文章数据' })).toBeTruthy())
   })
 
   it('数字键 1 与 W 一样切换选词模式', async () => {

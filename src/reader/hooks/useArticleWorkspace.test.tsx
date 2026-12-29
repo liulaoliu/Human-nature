@@ -7,6 +7,7 @@ import { useArticleWorkspace } from './useArticleWorkspace'
 const mocks = vi.hoisted(() => ({
   loadSaved: vi.fn(),
   renameArticle: vi.fn(),
+  markPersisted: vi.fn(),
   copyCleanupPrompt: vi.fn(),
   createArticle: vi.fn(),
   onImportFiles: vi.fn(),
@@ -15,7 +16,12 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('./useReaderDoc', () => ({
-  useReaderDoc: () => ({ loadSaved: mocks.loadSaved, renameArticle: mocks.renameArticle, autoSaved: true }),
+  useReaderDoc: () => ({
+    loadSaved: mocks.loadSaved,
+    renameArticle: mocks.renameArticle,
+    markPersisted: mocks.markPersisted,
+    autoSaved: true,
+  }),
 }))
 vi.mock('./useArticleImport', () => ({
   useArticleImport: () => ({
@@ -52,6 +58,16 @@ function setup(over: Record<string, unknown> = {}) {
     loadSavedById: vi.fn().mockResolvedValue(null),
     setSaved: vi.fn(),
     savedLoaded: true,
+    library: { schemaVersion: 1, items: [] },
+    persistNow: vi.fn().mockResolvedValue(undefined),
+    learningData: {
+      practice: [], mistakes: [], readDone: [], backTranslations: [], retells: [], activity: [],
+      studyDays: [], sessions: [], studiedDays: [], skimmed: [], kindStats: {}, answerEvents: [],
+      goldenDrills: [], writingErrorProgress: [], productionProgress: [],
+    },
+    learningSetters: {} as never,
+    writingHistory: [],
+    setWritingHistory: vi.fn(),
     ...over,
   }
   const hook = renderHook(() => useArticleWorkspace(params))
@@ -65,6 +81,8 @@ describe('useArticleWorkspace：文档与导入状态', () => {
     expect(result.current.currentValue).toBe('')
     expect(result.current.composing).toBe(false)
     expect(result.current.langOpen).toBe(false)
+    expect(result.current.confirmDeleteData).toBe(false)
+    expect(typeof result.current.askDeleteArticleData).toBe('function')
     expect(result.current.docApi).toMatchObject({ autoSaved: true })
   })
 

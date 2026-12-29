@@ -114,6 +114,8 @@ export interface ReaderToolbarHostProps {
   }
 
   confirmDelSave: boolean
+  confirmDeleteData: boolean
+  onDeleteArticleData: () => void
 }
 
 /**
@@ -152,6 +154,8 @@ export default function ReaderToolbarHost({
   stats,
   display,
   confirmDelSave,
+  confirmDeleteData,
+  onDeleteArticleData,
 }: ReaderToolbarHostProps) {
   // 已保存文章的顺序来自选择器（savedGroups），内置按 key——翻页与下拉共用同一条序列。
   const neighbors = useMemo(
@@ -256,6 +260,8 @@ export default function ReaderToolbarHost({
       toolbarRows={display.toolbarRows}
       onToolbarRowsChange={display.onToolbarRowsChange}
       confirmDelSave={confirmDelSave}
+      confirmDeleteData={confirmDeleteData}
+      onDeleteArticleData={onDeleteArticleData}
     />
   )
 }

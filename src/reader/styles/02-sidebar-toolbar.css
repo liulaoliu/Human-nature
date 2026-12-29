@@ -331,6 +331,7 @@
 .reader-toolbar .tb-next { width: 92px; }
 .reader-toolbar .tb-new { width: 96px; }
 .reader-toolbar .tb-del { width: 104px; }
+.reader-toolbar .tb-del-data { width: 144px; }
 .reader-toolbar .tb-edit { width: 78px; }
 .reader-toolbar .tb-vocab { width: 106px; }
 .reader-toolbar .tb-translate { width: 74px; }

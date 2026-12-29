@@ -294,6 +294,14 @@
    两个容易漏的点：① 游标要按「范围 + 搜索词」分开存（`catalogKey`），否则在搜索结果上点
    「加载更多」会拿搜索的游标去翻全量；② 搜索词要**去抖**（250ms），清空要**立即生效**。
    改动后跑 `useArticleBootstrap.test.tsx` / `ArticlePicker.test.tsx` / `server/sqliteStore.paging.test.ts`。
+45. **「删除本篇数据」不能只清 localStorage 再走 `savePartial`**（2026-12-29）。`answer_events` /
+   `back_translation_records` / `golden_drill_records` / `writing_error_progress` 在服务端是
+   append-only / 只 upsert，前端把条目滤掉后同步不会删 SQLite 的行，刷新又「复活」。规矩：删学习记录要
+   有明确的 `POST /api/store/learning/purge-article`（按 `articleIds` + 被整条删掉的 `itemIds` 直接
+   DELETE，删前拍 `before-purge-article` 快照），本地 setter 同步清理；文章 / 词库的归属键统一用
+   `core/articlePackage.ts` 的 `articlePackageAliases`，引用同时匹配 `articleId` 和 `fileName`。
+   测试钉住：`core/articleReset.test.ts`、`useArticleDataReset.test.tsx`、
+   `server/sqliteLearning.purge.test.ts`、`server/storeApi.test.ts`、`ReaderApp.integration.test.tsx`。
 
 ## 四、人工用例（自动化覆盖不到的，登记在此）
 
@@ -314,6 +322,7 @@
 | SQLite 导出 | 浏览器打开 `http://localhost:5173/api/store/db` 或 `/api/store/export?download=1` | 下载 `.db` / JSON；`sqlite3 data/xueba.db '.tables'` 能看到 `vocab`、`articles`、`words`、`article_sentences`、`lang_points` |
 | 完整 JSON 备份 | 侧栏「导出全部（备份）」→ 清空 localStorage 或换浏览器 → 「导入备份」 | 复述、每天背过的词、略读标记、按篇/题型统计也恢复；同一份备份「合并导入」两次：第二次按文件指纹直接跳过并提示（不同备份仍按天累加学习时长/活动） |
 | 文章包跨机迁移 | A 机：打开一篇已保存的文章（跑过 AI / 标过词）→ 打印 / 导出 → 范围「本篇」→ 🗂 文章包 JSON；B 机：侧栏「合并导入」选这个文件 | 文章正文与 AI 翻译 / 语法 / 语言点都在；这篇的生词、按篇收录、练习 / 错题 / 写作 / 回译 / 复述 / 读完也回来；用「导入备份（覆盖）」选文章包会被拒绝并提示改用合并导入 |
+| 删除本篇文章数据 | 打开一篇有翻译 / 语言点 / 金句 / 本篇生词 / 学习记录的已保存文章 → 顶栏「删除本篇文章数据」→ 3 秒内再点「确认删除本篇文章数据」→ 刷新并查库 | 文章只剩正文（句子默认态、无翻译/语法/语言点/金句）；词库中这一篇的按篇收录与引用消失、仅属于本篇的词条删除、共享词条别篇语境保留；练习/错题/读完/写作/回译/复述/略读/题型/答题事件/金句进度/错因状态与每日学词/目标块进度中本篇数据消失；其他文章与全局活动统计不动；两点确认超时自动取消 |
 | 生词浏览页范围 / 筛选 | 侧栏「全部生词」或「本篇生词」→ 切范围 / 类型 / 搜词 / 多选日期（热力图 13/26/52 周或列表，近 7/30 天快捷）/ 状态 → 点 Anki / A4 | 列表和计数跟着变；本篇默认不含已掌握、显示篇内编号；批量导出只含当前筛选结果；本篇 / 选篇 A4 按篇出行、分组标题带篇内条数，打印后只刷新对应篇的「已打印」；刷新或复制地址仍回到同一组筛选，返回键不逐步经过每次输入；搜索写 URL 有 250ms 防抖；「待复习」跨过到期点约一分钟内自动出现 |
 | 生词浏览页深链接 | 把带 `?kind=word&q=...&days=...&status=due` 的地址贴到新标签页 / 无痕窗口 | query 被解析成同一组筛选；坏值 / 不存在的日期回落到默认，不白屏 |
 | 每篇生词独立 | 词库里先有几篇生词 → 新建/打开一篇没标过词的文章 | 侧栏「生词本 · 本篇」为空、正文没有编号/高亮；总词库里有的 the / is / are 不自动进来 |

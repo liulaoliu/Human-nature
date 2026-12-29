@@ -334,6 +334,12 @@ production_progress(key PK, kind, text, attempts, hits, misses, streak, due_at) 
 
 - 事实来源就是这些表；`GET /api/store/learning` 读全量，`PUT /api/store/learning` 整份替换（首次补库用），
   `PUT /api/store/learning/partial` 只替换变化的 section（如 `{ practice, kindStats }`），都在一个事务里。
+- **按篇删除学习记录**：`POST /api/store/learning/purge-article`，请求体
+  `{ articleIds: string[], itemIds?: string[] }`，按归属键直接 `DELETE` 各表（包括 append-only 的
+  `answer_events` / `back_translation_records` / `golden_drill_records` / `writing_error_progress`），
+  `itemIds` 同时清 `study_word_days` / 词条错题 / `production_progress`；删前先拍一张
+  `before-purge-article` 学习快照。界面按钮「删除本篇文章数据」先保存纯正文，再清词库并调这个接口，
+  只保留文章正文（全文、句子、段落）。
 - `writing_records.feedback_json` 自 **契约 v2** 起带 `version: 2`、`issues[]`（含闭集 `rule`、稳定 `key`、
   `severity`）和 `recommendations[]`。旧记录由 `tools/backfill-writing-v2.mjs` 一次性回填（先 `VACUUM INTO`
   备份，再事务更新）；运行时只分析 v2，不再保留旧格式双读。第二稿起同一份 JSON 里可带可选的

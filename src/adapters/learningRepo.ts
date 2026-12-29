@@ -70,6 +70,17 @@ export class SqliteLearningRepo implements LearningRepoPort {
     const res = await storeRequest<LearningResponse>('/learning/rebuild-derived', { method: 'POST' }, undefined, 5000)
     return normalizeLearning(res.value)
   }
+
+  /** 按文章 / 词条真正删掉 SQLite 里的学习记录（append-only 表也要删）。 */
+  async purgeArticle(input: { articleIds: string[]; itemIds?: string[] }): Promise<void> {
+    if (!(await this.canUse())) throw new Error('学习记录服务不可用')
+    await storeRequest(
+      '/learning/purge-article',
+      { method: 'POST', body: JSON.stringify(input) },
+      undefined,
+      5000,
+    )
+  }
 }
 
 export const learningRepo = new SqliteLearningRepo()

@@ -126,6 +126,9 @@ export interface ReaderToolbarProps {
   // 删除保存
   confirmDelSave: boolean
   onDeleteSave: () => void
+  // 删除本篇文章数据（只保留正文）
+  confirmDeleteData: boolean
+  onDeleteArticleData: () => void
 }
 
 /** 阅读页顶栏：文章选择 / 保存 / 选词与朗读 / 译文与语言点 / 统计 / 显示设置。 */
@@ -218,6 +221,8 @@ export default function ReaderToolbar({
   onToolbarRowsChange,
   confirmDelSave,
   onDeleteSave,
+  confirmDeleteData,
+  onDeleteArticleData,
 }: ReaderToolbarProps) {
   /**
    * 四组控件的内容。分几行由 `planToolbarRows` 决定（用户可选 4 / 3 / 2 行），
@@ -315,13 +320,22 @@ export default function ReaderToolbar({
           </button>
         )}
         {savedId && (
-          <button
-            className={'tb-del' + (confirmDelSave ? ' danger' : '')}
-            onClick={onDeleteSave}
-            title="从本机删除这篇的保存（两步确认，防误删）"
-          >
-            {confirmDelSave ? '确认删除保存' : '删除保存'}
-          </button>
+          <>
+            <button
+              className={'tb-del' + (confirmDelSave ? ' danger' : '')}
+              onClick={onDeleteSave}
+              title="从本机删除这篇的保存（两步确认，防误删）"
+            >
+              {confirmDelSave ? '确认删除保存' : '删除保存'}
+            </button>
+            <button
+              className={'tb-del-data' + (confirmDeleteData ? ' danger' : '')}
+              onClick={onDeleteArticleData}
+              title="删除这一篇的 AI 结果、词库归属与学习记录，只保留正文（两步确认）"
+            >
+              {confirmDeleteData ? '确认删除本篇文章数据' : '删除本篇文章数据'}
+            </button>
+          </>
         )}
       </>
     ),

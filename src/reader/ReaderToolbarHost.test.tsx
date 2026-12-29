@@ -108,6 +108,8 @@ function makeProps(over: Partial<ReaderToolbarHostProps> = {}): ReaderToolbarHos
       onEyeChange: fn(),
     },
     confirmDelSave: false,
+    confirmDeleteData: false,
+    onDeleteArticleData: fn(),
     ...over,
   }
 }
@@ -200,6 +202,8 @@ describe('ReaderToolbarHost：朗读与设置映射', () => {
     expect(toolbar.draft).toBe('draft')
     expect(toolbar.onCleanupEdit).toBe(props.edit.onCleanup)
     expect(toolbar.confirmDelSave).toBe(false)
+    expect(toolbar.confirmDeleteData).toBe(false)
+    expect(toolbar.onDeleteArticleData).toBe(props.onDeleteArticleData)
     expect(toolbar.hasDoc).toBe(true)
   })
 })

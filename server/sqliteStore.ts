@@ -34,6 +34,7 @@ import {
   type LearningOut,
   type LearningSnapshotMeta,
 } from './sqliteLearning.ts'
+import { purgeArticleLearning } from './sqliteLearningPurge.ts'
 import { list, nowIso, text, tx } from './sqliteUtil.ts'
 import { rebuildVocabProjection } from './sqliteVocab.ts'
 import {
@@ -277,6 +278,7 @@ export interface Store {
   rebuildLearningDerived(): unknown
   saveLearning(data: unknown): void
   saveLearningPartial(data: unknown): void
+  purgeLearningForArticle(data: unknown): number
   migrateLearning(data: unknown): { migrated: boolean; value: unknown }
   snapshotLearning(reason?: string): string | null
   listLearningSnapshots(): LearningSnapshotMeta[]
@@ -570,6 +572,12 @@ export function openStore(dbPath: string): Store | null {
       },
       snapshotLearning(reason = 'manual') {
         return tx(db, () => snapshotLearning(db, reason))
+      },
+      purgeLearningForArticle(data) {
+        return tx(db, () => {
+          snapshotLearning(db, 'before-purge-article')
+          return purgeArticleLearning(db, data)
+        })
       },
       listLearningSnapshots() {
         return listLearningSnapshots(db)

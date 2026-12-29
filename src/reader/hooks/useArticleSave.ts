@@ -140,6 +140,24 @@ export function useArticleSave({
     flash('已删除保存；正文还在，可重新保存')
   }, [savedId, articles, setSaved, setSavedId, flash, savedFingerprintRef, createdAtRef])
 
+  /** 外部（如「删除本篇文章数据」）已把一篇纯正文落盘：同步指纹 / 目录 / 标题，避免自动保存又写一遍。 */
+  const markPersisted = useCallback(
+    (article: SavedArticle) => {
+      savedFingerprintRef.current = fingerprintOf(
+        article.title,
+        article.book ?? '',
+        article.origin,
+        article.text,
+        article,
+      )
+      createdAtRef.current = article.createdAt ?? createdAtRef.current
+      setSaved((prev) => applySavedPatch(prev, { upsert: [article] }))
+      setArticleTitle(article.title)
+      setArticleBook(article.book ?? '')
+    },
+    [savedFingerprintRef, createdAtRef, setSaved, setArticleTitle, setArticleBook],
+  )
+
   /** 「删除保存」两步确认，防误删。 */
   const askDeleteSave = useCallback(() => {
     if (confirmDelSave) {
@@ -228,5 +246,5 @@ export function useArticleSave({
     savedFingerprintRef,
   ])
 
-  return { saveCurrent, deleteSaved, askDeleteSave, renameArticle }
+  return { saveCurrent, deleteSaved, askDeleteSave, renameArticle, markPersisted }
 }

@@ -48,8 +48,10 @@ export default function ReaderToolbarZone(props: ReaderScreenProps) {
     setTtsVoice,
     dailyGoal,
   } = props.prefs
-  const { docApi, edition, setEdition, currentValue, editing, draft, savedId, copyCleanupPrompt, confirmDelSave } =
-    props.workspace
+  const {
+    docApi, edition, setEdition, currentValue, editing, draft, savedId, copyCleanupPrompt,
+    confirmDelSave, confirmDeleteData, askDeleteArticleData,
+  } = props.workspace
   const { speak, startReadAll, stopReadAll, readingAll } = props.speaking
   const { vocabMode, toggleVocabMode, vocabSeconds, sessionPickedRef, openSpeedRead, openBack } = props.services
   const { savedGroups, dayStats, totals } = props.derived
@@ -175,6 +177,8 @@ export default function ReaderToolbarZone(props: ReaderScreenProps) {
         onToolbarRowsChange: setToolbarRows,
       }}
       confirmDelSave={confirmDelSave}
+      confirmDeleteData={confirmDeleteData}
+      onDeleteArticleData={askDeleteArticleData}
     />
   )
 }

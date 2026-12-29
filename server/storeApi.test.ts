@@ -458,3 +458,50 @@ describe('学习记录快照 API', () => {
     expect(missing.status).toBe(400)
   })
 })
+
+describe('POST /learning/purge-article：按篇删学习记录', () => {
+  it('删掉指定文章 / 词条的行，其他文章保留；参数坏回 400', async () => {
+    const put = (body: unknown): Promise<Response> =>
+      fetch(`${baseUrl}/api/store/learning`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    const payload = {
+      practice: [
+        { at: '2026-12-29T03:00:00.000Z', kind: 'quiz', total: 5, correct: 4, articleId: 'purge:A' },
+        { at: '2026-12-28T03:00:00.000Z', kind: 'quiz', total: 5, correct: 3, articleId: 'purge:B' },
+      ],
+      answers: undefined,
+      answerEvents: [
+        { at: '2026-12-29T03:00:00.000Z', day: '2026-12-29', articleId: 'purge:A', source: 'quiz', kind: 'cloze', cat: 'vocab', correct: true },
+        { at: '2026-12-28T03:00:00.000Z', day: '2026-12-28', articleId: 'purge:B', source: 'quiz', kind: 'cloze', cat: 'vocab', correct: false },
+      ],
+    }
+    expect((await put(payload)).status).toBe(200)
+
+    const res = await fetch(`${baseUrl}/api/store/learning/purge-article`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ articleIds: ['purge:A', 'A 篇'], itemIds: ['vocab:none'] }),
+    })
+    expect(res.status).toBe(200)
+    const out = await json<{ ok: boolean; removed: number }>(res)
+    expect(out.ok).toBe(true)
+    expect(out.removed).toBeGreaterThan(0)
+
+    const loaded = await json<LearningResponse>(await fetch(`${baseUrl}/api/store/learning`))
+    expect((loaded.value.practice ?? []).map((r) => (r as { articleId?: string }).articleId)).toEqual(['purge:B'])
+    expect((loaded.value.answerEvents ?? []).map((r) => (r as { articleId?: string }).articleId)).toEqual(['purge:B'])
+
+    const bad = await fetch(`${baseUrl}/api/store/learning/purge-article`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ articleIds: 'purge:A' }),
+    })
+    expect(bad.status).toBe(400)
+    const err = await json<{ ok: boolean; error: string }>(bad)
+    expect(err.ok).toBe(false)
+    expect(err.error).toContain('数组')
+  })
+})
