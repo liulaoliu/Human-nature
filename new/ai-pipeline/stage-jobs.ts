@@ -14,14 +14,87 @@ import {
   writeJson,
 } from './lib'
 import { buildAiJobs } from '../../src/core/aiPackage'
+import { buildTranslateAllPrompt } from '../../src/core/analyzerPrompt'
+import { buildLanguagePrompt } from '../../src/core/language'
 import { articleEntryViews } from '../../src/core/articleVocab'
 import { articleKey as articleKeyOf } from '../../src/core/docSignature'
-import type { AiJobsInput } from '../../src/core/aiPackage'
+import type { AiJob, AiJobsInput } from '../../src/core/aiPackage'
 
-async function main() {
-  const book = process.env.BOOK ?? 'elements-of-style'
-  const idx = Number(process.env.IDX ?? '1')
-  const round = Number(process.env.ROUND ?? '1')
+// P4-②: the app builds translate / language jobs in 6-sentence chunks. For the
+// headless pipeline, merge consecutive same-task chunks into 12-sentence jobs to
+// halve the number of prompt files (the app's apply handlers only look at the
+// `id | 中文` / `id | {...}` rows, so a merged job applies just the same).
+const MERGED_CHUNK = 12
+
+function mergeSentenceJobs(jobs: AiJob[], sentences: any[]): AiJob[] {
+  const posOf = new Map<string, number>()
+  const byId = new Map<string, any>()
+  sentences.forEach((s: any, i: number) => {
+    posOf.set(s.id, i + 1)
+    byId.set(s.id, s)
+  })
+  const out: AiJob[] = []
+  let i = 0
+  while (i < jobs.length) {
+    const j = jobs[i]
+    if ((j.task === 'translate' || j.task === 'language') && j.askedIds?.length) {
+      const run: AiJob[] = []
+      while (i < jobs.length && jobs[i].task === j.task && jobs[i].askedIds?.length) {
+        run.push(jobs[i])
+        i++
+      }
+      const ids = run.flatMap((x) => x.askedIds)
+      const baseId = run[0].id
+      const multi = ids.length > MERGED_CHUNK
+      let k = 0
+      for (let p = 0; p < ids.length; p += MERGED_CHUNK) {
+        k++
+        const partIds = ids.slice(p, p + MERGED_CHUNK)
+        const part = partIds.map((sid) => byId.get(sid)).filter(Boolean)
+        if (!part.length) continue
+        const from = posOf.get(partIds[0]) ?? 1
+        const to = posOf.get(partIds[partIds.length - 1]) ?? from
+        const prompt =
+          j.task === 'translate'
+            ? buildTranslateAllPrompt(part.map((s: any) => ({ id: s.id, text: s.text })))
+            : buildLanguagePrompt(part.map((s: any) => ({ id: s.id, text: s.text })))
+        out.push({
+          ...run[0],
+          id: multi ? `${baseId}-p${k}` : baseId,
+          label: `${j.task === 'translate' ? '翻译' : '语言点'}（第 ${from}-${to} 句）`,
+          prompt,
+          askedWords: [],
+          askedIds: partIds,
+        } as AiJob)
+      }
+      continue
+    }
+    out.push(j)
+    i++
+  }
+  return out
+}
+
+export interface BuildJobsOptions {
+  lite?: boolean
+}
+
+export interface BuildJobsResult {
+  total: number
+  done: boolean
+  title: string
+  articleId: string
+  dir: string
+  tasks: Record<string, number>
+  manifest: any | null
+}
+
+export async function buildJobsRound(
+  book: string,
+  idx: number,
+  round: number,
+  opts: BuildJobsOptions = {},
+): Promise<BuildJobsResult> {
   const id = articleIdOf(book, idx)
   const nn = String(idx).padStart(3, '0')
 
@@ -49,15 +122,16 @@ async function main() {
   // Lite mode (user option 2): keep only the core reading tasks — AI pick words,
   // dictionary lookup for new words, translation and language points. Golden lesson,
   // listening quiz and the extra drill metadata can be generated later on demand.
-  const LITE = process.env.LITE === '1'
+  const LITE = opts.lite ?? process.env.LITE === '1'
   const LITE_TASKS = new Set(['auto_vocab', 'lookup', 'translate', 'language'])
-  const jobs = LITE ? allJobs.filter((j) => LITE_TASKS.has(j.task)) : allJobs
+  const jobs = mergeSentenceJobs(LITE ? allJobs.filter((j) => LITE_TASKS.has(j.task)) : allJobs, doc.sentences as any[])
   if (LITE) state.stages.lite = true
   const articleKey = articleKeyOf(id, doc.sentences)
   if (jobs.length === 0) {
     // Nothing left to ask: mark the article finished in the ledger.
     state.stages.done = { at: new Date().toISOString(), round }
     await saveState(state)
+    return { total: 0, done: true, title: doc.title, articleId: id, dir: path.join(WORK_DIR, book, nn, `round-${round}`), tasks: {}, manifest: null }
   }
 
   const roundDir = path.join(WORK_DIR, book, nn, `round-${round}`)
@@ -114,21 +188,36 @@ async function main() {
     'utf8',
   )
 
+  const tasks = jobs.reduce((acc: Record<string, number>, j: any) => {
+    acc[j.task] = (acc[j.task] ?? 0) + 1
+    return acc
+  }, {})
+  return { total: jobs.length, done: false, title: doc.title, articleId: id, dir: roundDir, tasks, manifest }
+}
+
+async function main() {
+  const book = process.env.BOOK ?? 'elements-of-style'
+  const idx = Number(process.env.IDX ?? '1')
+  const round = Number(process.env.ROUND ?? '1')
+  const res = await buildJobsRound(book, idx, round)
   process.stdout.write(
     'JOBS ' +
       JSON.stringify({
-        articleId: id,
-        title: doc.title,
+        articleId: res.articleId,
+        title: res.title,
         round,
-        total: jobs.length,
-        tasks: jobs.reduce((acc: Record<string, number>, j: any) => {
-          acc[j.task] = (acc[j.task] ?? 0) + 1
-          return acc
-        }, {}),
-        dir: roundDir,
+        total: res.total,
+        done: res.done,
+        tasks: res.tasks,
+        dir: res.dir,
       }) +
       '\n',
   )
 }
 
-await main()
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))) {
+  main().catch((e) => {
+    console.error('STAGE-JOBS FAILED', e)
+    process.exitCode = 1
+  })
+}

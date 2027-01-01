@@ -1,13 +1,15 @@
 #!/usr/bin/env node
-// 每日一本书 · 自动推进器
+// 每日句子配额 · 自动推进器（默认 300 句/天）
 // 用法：
-//   node new/ai-pipeline/daily.mjs                   # 不带书名：按书单队列自动取下一本（待导入会自动导入），默认 lite 模式
-//   node new/ai-pipeline/daily.mjs <book>            # 指定某一本（默认 lite 模式：翻译+语言点），自动推进到下一个“待作答”轮次或整本完成
+//   node new/ai-pipeline/daily.mjs                   # 不带书名：按书单队列自动取书（待导入会自动导入），默认 lite 模式
+//   node new/ai-pipeline/daily.mjs <book> [--quota=N] # 指定某一本（默认 lite：生词+翻译+语言点），推进到下一个“待作答”轮次或今日配额用满
 //   node new/ai-pipeline/daily.mjs [<book>] --full   # 完整模式（含 golden/listening 等）
 //   node new/ai-pipeline/daily.mjs [<book>] --status # 只看进度，不动任何东西
-// 它会做：缺 dict 的文章补 dict → 逐篇：有 manifest 且 raw 齐全就 results+apply → 再生成下一轮 jobs；
-// 遇到 raw 未写齐的轮次就停下并打印待作答清单（这一步需要 AI agent 按 prompt 写答案）。
-import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, renameSync } from 'node:fs';
+// 它做：缺 dict 的文章补 dict（单进程批量）→ 按“正文优先、短篇先做、非正文后置”的顺序逐篇：
+//   调 stage-advance.ts（一个进程里完成 results→apply→下一轮 jobs→done）
+//   遇到 raw 未写齐的轮次就停下并打印待作答清单（这一步需要 AI agent 按 prompt 写答案）。
+// P1 增量保存 / P2 每书一份 gzip 备份 / P3 单进程推进 / P4 12 句合并 / P5 句数配额，均在 new/ai-pipeline 内，不改 src/server。
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,9 +19,17 @@ const ROOT = join(HERE, '..', '..');
 process.chdir(ROOT);
 
 const argv = process.argv.slice(2);
-let book = argv.find((a) => !a.startsWith('--'));
-const FULL = argv.includes('--full');
-const STATUS_ONLY = argv.includes('--status');
+let QUOTA = 300;
+const rest = [];
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === '--quota') { QUOTA = Number(argv[++i]) || QUOTA; continue; }
+  if (a.startsWith('--quota=')) { QUOTA = Number(a.split('=')[1]) || QUOTA; continue; }
+  rest.push(a);
+}
+let book = rest.find((a) => !a.startsWith('--'));
+const FULL = rest.includes('--full');
+const STATUS_ONLY = rest.includes('--status');
 const LITE = FULL ? '' : '1';
 
 // 不带书名：从 new/reading-progress/book-queue.json 取下一本（处理中 → 已导入待处理 → 待导入并自动导入）
@@ -37,7 +47,7 @@ if (!book) {
     spawnSync(process.execPath, ['new/ai-pipeline/book-queue.mjs'], { cwd: ROOT, stdio: 'inherit' });
     process.exit(0);
   }
-  if (argv.includes('--pick')) {
+  if (rest.includes('--pick')) {
     const n = pickNextBook();
     console.log(n ? `[pick] 下一本：#${n.no} 《${n.title}》 ${n.status} key=${n.key || '(待导入，将用 ' + n.suggestedKey + ')'}` : '[pick] 书单已全部完成');
     process.exit(0);
@@ -79,10 +89,10 @@ function listArticles() {
   if (bm) {
     const arr = Array.isArray(bm) ? bm : (bm.manifest || bm.articles || bm.list || []);
     if (Array.isArray(arr) && arr.length) {
-      return arr.map((a, i) => ({ index: Number(a.index ?? a.idx ?? i + 1), title: a.title || a.name || '' }));
+      return arr.map((a, i) => ({ index: Number(a.index ?? a.idx ?? i + 1), title: a.title || a.name || '', sentences: Number(a.sentences || 0) }));
     }
     if (Number.isFinite(Number(bm.total)) && Number(bm.total) > 0) {
-      return Array.from({ length: Number(bm.total) }, (_, i) => ({ index: i + 1, title: '' }));
+      return Array.from({ length: Number(bm.total) }, (_, i) => ({ index: i + 1, title: '', sentences: 0 }));
     }
   }
   // 2) 从 state / work 目录推断
@@ -92,12 +102,24 @@ function listArticles() {
       const m = f.match(/^(\d+)\.json$/); if (m) set.add(Number(m[1]));
     }
   }
-  return [...set].sort((a, b) => a - b).map((index) => ({ index, title: '' }));
+  return [...set].sort((a, b) => a - b).map((index) => ({ index, title: '', sentences: 0 }));
+}
+
+// P5：非正文（脚注/索引/年表/表格/附录等）后置到最后；正文按句数从短到长（小篇先做）。
+// 目录标题里没有关键词的纯数字/§ 小节不受影响。
+const DEFERRED_RE = /(footnotes?|chronological table|time charts?|^index\b|\bindex of\b|appendix|bibliograph\w*|glossary|transcriber'?s? note|脚注|索引|附录|年表|图表|版权|致谢)/i;
+function isDeferred(a) { return DEFERRED_RE.test(String(a.title || '')); }
+function orderArticles(articles) {
+  const key = (x) => (Number(x.sentences) > 0 ? Number(x.sentences) : Number.MAX_SAFE_INTEGER);
+  const cmp = (x, y) => key(x) - key(y) || x.index - y.index;
+  const body = articles.filter((a) => !isDeferred(a)).sort(cmp);
+  const deferred = articles.filter(isDeferred).sort(cmp);
+  return [...body, ...deferred];
 }
 
 function runVite(script, env, logPath) {
   const r = spawnSync(process.execPath, ['node_modules/vite-node/vite-node.mjs', script], {
-    cwd: ROOT, env: { ...process.env, ...env }, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60 * 1000,
+    cwd: ROOT, env: { ...process.env, ...env }, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60 * 1000,
   });
   const out = (r.stdout || '') + (r.stderr || '');
   try { writeFileSync(logPath, out); } catch {}
@@ -116,53 +138,59 @@ function runDict(idx) {
   throw new Error(`[dict ${pad(idx)}] 失败，看 ${wdir(idx)}/dict.log.txt`);
 }
 
-function runJobs(idx, round) {
+const ANSI_RE = /\x1b\[[0-9;]*m/g;
+function keepLine(l) {
+  const t = l.replace(ANSI_RE, '').trimEnd();
+  return /^(JOBS|RESULTS|APPLIED|PENDING|DONE$|ADVANCE |✗|  - |修好)/.test(t.trim()) ? t.trim() : null;
+}
+
+// P3：单进程做完整条链（results→apply→下轮 jobs→done），直到需要 AI 作答 / 完成 / 失败。
+function runAdvance(idx) {
   const wd = wdir(idx);
   for (let attempt = 1; attempt <= 5; attempt++) {
-    const r = runVite('new/ai-pipeline/stage-jobs.ts', { BOOK: book, IDX: String(idx), ROUND: String(round), LITE }, join(wd, `jobs-${round}.log.txt`));
+    const r = runVite('new/ai-pipeline/stage-advance.ts', { BOOK: book, IDX: String(idx), LITE }, join(wd, 'advance.log.txt'));
+    const lines = r.out.split(/\r?\n/).map(keepLine).filter(Boolean);
+    const conflict = /409|conflict/i.test(r.out);
     const st = readState(idx);
-    if (st?.stages?.done) return { total: 0, done: true };
-    const man = readJson(join(wd, `round-${round}`, 'manifest.json'));
-    if (man) return { total: (man.jobs || []).length, done: false, man, title: man.title, articleId: man.articleId };
-    const conflict = /409|conflict/i.test(r.out);
-    console.error(`[jobs ${pad(idx)} r${round}] 第 ${attempt} 次失败${conflict ? '（409 冲突）' : ''}，5 秒后重试…`);
+    if (st?.stages?.done) return { outcome: 'done', lines };
+    if (lines.some((l) => /^PENDING/.test(l))) return { outcome: 'waiting', lines };
+    if (lines.some((l) => /^ADVANCE failed/.test(l)) || r.status === 2) return { outcome: 'failed', lines, tail: r.tail };
+    console.error(`[advance ${pad(idx)}] 第 ${attempt} 次失败${conflict ? '（409 冲突）' : ''}，5 秒后重试…`);
+    if (r.tail) console.error(r.tail.split(/\r?\n/).slice(-4).join('\n'));
     sleep(5000);
   }
-  throw new Error(`[jobs ${pad(idx)} r${round}] 失败，看 ${wdir(idx)}/jobs-${round}.log.txt`);
+  throw new Error(`[advance ${pad(idx)}] 失败，看 ${wdir(idx)}/advance.log.txt`);
 }
 
-function runResults(idx, round) {
-  const r = spawnSync(process.execPath, ['new/ai-pipeline/make-results.mjs', join(wdir(idx), `round-${round}`)], { cwd: ROOT, encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(`make-results 失败: ${(r.stderr || r.stdout || '').slice(-500)}`);
-}
-
-function runApply(idx, round) {
-  const wd = wdir(idx);
-  const apPath = join(wd, `round-${round}.apply.json`);
-  for (let attempt = 1; attempt <= 5; attempt++) {
-    if (existsSync(apPath)) { try { renameSync(apPath, apPath + '.prev'); } catch {} }
-    const r = runVite('new/ai-pipeline/stage-apply.ts', { BOOK: book, IDX: String(idx), ROUND: String(round) }, join(wd, `apply-${round}.log.txt`));
-    const ap = readJson(apPath);
-    if (ap && typeof ap.okCount === 'number') return ap;
-    const conflict = /409|conflict/i.test(r.out);
-    console.error(`[apply ${pad(idx)} r${round}] 第 ${attempt} 次失败${conflict ? '（409 冲突）' : ''}，5 秒后重试…`);
-    sleep(5000);
+// ---- 每日句子配额（P5 部分进度口径）----
+// 优先用 state.stages.progress（每轮 apply 记录：day / base / translated）：
+//   今日增量 = max(0, translated - base)，day 变化时 stage-apply 会以昨日 translated 作为新 base。
+// 兼容旧数据：今天完成但没有 progress 的 -> 按 done.at 当天 + manifest 句数。
+function todayProgress() {
+  const today = new Date().toLocaleDateString('sv-SE');
+  const out = { today, sentences: 0, articles: [] };
+  const stateRoot = join('new/ai-pipeline/state');
+  if (!existsSync(stateRoot)) return out;
+  for (const b of readdirSync(stateRoot)) {
+    const bm = readJson(join('new/reading-progress', b + '.json'));
+    const sentMap = new Map((bm?.manifest || []).map((e) => [Number(e.index), Number(e.sentences || 0)]));
+    let files = [];
+    try { files = readdirSync(join(stateRoot, b)); } catch { continue; }
+    for (const f of files) {
+      if (!f.endsWith('.json')) continue;
+      const st = readJson(join(stateRoot, b, f));
+      const idx = Number(f.slice(0, -5));
+      let n = 0; let how = '';
+      const pr = st?.stages?.progress;
+      if (pr && pr.day === today && Number.isFinite(Number(pr.translated))) {
+        n = Math.max(0, Number(pr.translated) - Number(pr.base ?? 0)); how = 'progress';
+      } else if (st?.stages?.done?.at && new Date(st.stages.done.at).toLocaleDateString('sv-SE') === today) {
+        n = sentMap.get(idx) || 0; how = 'legacy-done';
+      }
+      if (n > 0) { out.sentences += n; out.articles.push(`${b}:${pad(idx)}=${n}(${how})`); }
+    }
   }
-  throw new Error(`[apply ${pad(idx)} r${round}] 失败，看 ${wdir(idx)}/apply-${round}.log.txt`);
-}
-
-function pendingRaw(idx, round, man) {
-  const rawDir = join(wdir(idx), `round-${round}`, 'raw');
-  return (man.jobs || []).filter((j) => !existsSync(join(rawDir, j.id + '.txt')));
-}
-
-function printPending(idx, round, man, pending) {
-  console.log(`\n>>> 需要 AI 作答：${book} 第 ${pad(idx)} 篇《${man.title || ''}》 round-${round}`);
-  console.log(`    目录: ${wdir(idx)}/round-${round}`);
-  console.log(`    raw 已完成 ${(man.jobs || []).length - pending.length}/${(man.jobs || []).length}，待写 ${pending.length} 个：`);
-  for (const j of pending) console.log(`      - ${j.id}  [${j.task}] ${j.label || ''}`);
-  console.log(`    提示词查看: node new/ai-pipeline/peekraw.mjs ${book} ${idx} ${round}`);
-  console.log(`    写完后重跑本命令即可自动 results + apply + 下一轮。`);
+  return out;
 }
 
 // ---------------- main ----------------
@@ -178,64 +206,81 @@ if (STATUS_ONLY) {
   process.exit(0);
 }
 
-// 1) 给所有缺 dict 的文章补齐离线一键处理
-for (const a of articles) {
-  const st = readState(a.index);
-  if (st?.stages?.done) continue;
-  if (!st?.stages?.dict) {
-    process.stdout.write(`[dict] ${pad(a.index)} ${a.title || ''} … `);
-    const d = runDict(a.index);
-    console.log(`picked=${d.picked ?? '?'} fresh=${d.fresh ?? '?'} committed=${d.committed ?? '?'}`);
-  }
+const q0 = todayProgress();
+console.log(`[quota] 今日（${q0.today}）配额 ${QUOTA} 句，已完成 ${q0.sentences} 句`);
+if (q0.sentences >= QUOTA) {
+  console.log(`[quota] 今日配额已满（${q0.sentences}/${QUOTA} 句），今天到此为止，明天继续。`);
+  process.exit(0);
 }
 
-// 2) 逐篇推进
-let stop = false;
-for (const a of articles) {
-  if (stop) break;
-  let idx = a.index;
-  for (let iter = 0; iter < 12; iter++) {
-    const st = readState(idx);
-    if (!st) { console.error(`state 丢失: ${idx}`); stop = true; break; }
-    if (st.stages?.done) break;
-    const applied = new Set((st.stages.rounds || []).map((r) => Number(r.round)));
-    const last = applied.size ? Math.max(...applied) : 0;
-    if (last > 0) {
-      const entries = (st.stages.rounds || []).filter((r) => Number(r.round) === last);
-      const latest = entries[entries.length - 1];
-      if (latest && Number(latest.failCount) > 0) {
-        console.error(`✗ ${pad(idx)} round-${last} 上一次 apply 有 ${latest.failCount} 条失败（ok=${latest.okCount}）；先修 raw 并重跑 stage-apply（见 RUNBOOK），不要直接继续下一轮。`);
-        stop = true; break;
+// 1) 给所有缺 dict 的文章补齐离线一键处理（单进程批量，词典/Tatoeba 只加载一次）
+{
+  const missing = articles.filter((a) => {
+    const st = readState(a.index);
+    return !st?.stages?.done && !st?.stages?.dict;
+  });
+  if (missing.length) {
+    console.log(`[dict] 批量离线一键处理 ${missing.length} 篇（单进程，词典只加载一次）…`);
+    const logPath = join('new/ai-pipeline/work', book, 'dict-batch.log.txt');
+    mkdirSync(dirname(logPath), { recursive: true });
+    const r = spawnSync(process.execPath, ['node_modules/vite-node/vite-node.mjs', 'new/ai-pipeline/stage-dict-batch.ts'], {
+      cwd: ROOT,
+      env: { ...process.env, BOOK: book },
+      encoding: 'utf8',
+      maxBuffer: 128 * 1024 * 1024,
+      timeout: 60 * 60 * 1000,
+    });
+    try { writeFileSync(logPath, (r.stdout || '') + (r.stderr || '')); } catch {}
+    for (const a of missing) {
+      const st = readState(a.index);
+      if (st?.stages?.dict) {
+        const d = st.stages.dict;
+        console.log(`[dict] ${pad(a.index)} picked=${d.picked ?? '?'} fresh=${d.fresh ?? '?'} committed=${d.committed ?? '?'} save=${d.saveMode ?? '?'}`);
+      } else {
+        console.log(`[dict] ${pad(a.index)} 批量中未完成，改单篇重试 …`);
+        const d = runDict(a.index);
+        console.log(`[dict] ${pad(a.index)} picked=${d.picked ?? '?'} fresh=${d.fresh ?? '?'} committed=${d.committed ?? '?'} save=${d.saveMode ?? '?'}`);
       }
     }
-    const round = last + 1;
-    const manPath = join(wdir(idx), `round-${round}`, 'manifest.json');
-    if (!existsSync(manPath)) {
-      const j = runJobs(idx, round);
-      if (j.done) { console.log(`✔ ${pad(idx)} ${a.title || ''} 完成（下一轮无任务）`); break; }
-      if (j.total === 0) { continue; }
-      const man = j.man;
-      printPending(idx, round, man, man.jobs || []);
-      stop = true; break;
-    }
-    const man = readJson(manPath);
-    const pending = pendingRaw(idx, round, man);
-    if (pending.length) { printPending(idx, round, man, pending); stop = true; break; }
-    // raw 齐全 → results + apply
-    runResults(idx, round);
-    const ap = runApply(idx, round);
-    if (ap.failCount > 0) {
-      console.error(`✗ ${pad(idx)} round-${round} apply 有 ${ap.failCount} 条失败（ok=${ap.okCount}）：${(ap.lines || []).filter((l) => /失败|缺失/.test(l)).slice(0, 5).join(' / ')}`);
-      stop = true; break;
-    }
-    console.log(`  ${pad(idx)} round-${round} applied ok=${ap.okCount} fail=0${ap.lemmaFix ? ' lemmaFix=' + ap.lemmaFix.join(',') : ''}`);
   }
 }
 
-// 3) 全部完成后刷新进度与体检
+// 2) 逐篇推进（正文优先、短篇先做，非正文后置；今日句数到配额就停，大篇可跨日续跑）
+const ordered = orderArticles(articles);
+let stop = false;
+for (const a of ordered) {
+  if (stop) break;
+  const q = todayProgress();
+  if (q.sentences >= QUOTA) {
+    console.log(`\n[quota] 今日配额已满：已完成 ${q.sentences}/${QUOTA} 句（${q.today}），今天到此为止，明天继续。`);
+    stop = true;
+    break;
+  }
+  const idx = a.index;
+  const st0 = readState(idx);
+  if (st0?.stages?.done) continue;
+  console.log(`[advance] ${pad(idx)} 《${a.title || st0?.title || ''}》${isDeferred(a) ? '（非正文·后置）' : ''} sentences=${a.sentences || '?'}`);
+  const res = runAdvance(idx);
+  for (const l of res.lines) console.log('  ' + l);
+  if (res.outcome === 'waiting') {
+    console.log(`\n>>> 请按上面 PENDING 清单写 raw 到 ${wdir(idx)}/round-*/raw/<jobId>.txt；写完后重跑本命令即可自动 results + apply + 下一轮。`);
+    stop = true;
+    break;
+  }
+  if (res.outcome === 'failed') {
+    console.error(`✗ ${pad(idx)} 推进失败（见 ${wdir(idx)}/advance.log.txt）；先修 raw/看日志，不要直接继续下一轮。`);
+    stop = true;
+    break;
+  }
+  if (res.outcome === 'done') console.log(`✔ ${pad(idx)} ${a.title || ''} 完成`);
+}
+
+// 3) 全部完成后刷新进度、QA 与书间共享包（不比体检更慢：只在整本完成时跑一次）
 const allDone = articles.length > 0 && articles.every((a) => readState(a.index)?.stages?.done);
+const qEnd = todayProgress();
+console.log(`\n[quota] 今日（${qEnd.today}）已完成 ${qEnd.sentences}/${QUOTA} 句`);
 if (allDone) {
-  for (const ms of [['new/ai-pipeline/book-queue.mjs'], ['new/ai-pipeline/progress.mjs'], ['new/ai-pipeline/qa.mjs', book], ['new/ai-pipeline/epub-progress.mjs']]) {
+  for (const ms of [['new/ai-pipeline/book-queue.mjs'], ['new/ai-pipeline/progress.mjs'], ['new/ai-pipeline/qa.mjs', book], ['new/ai-pipeline/epub-progress.mjs'], ['new/ai-pipeline/export-pack.mjs', book]]) {
     const show = ms[0].endsWith('book-queue.mjs');
     spawnSync(process.execPath, ms, { cwd: ROOT, stdio: show ? 'inherit' : 'ignore' });
   }

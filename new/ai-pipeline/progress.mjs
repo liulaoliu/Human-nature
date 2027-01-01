@@ -7,7 +7,7 @@ import path from 'node:path'
 const root = process.cwd()
 const progressDir = path.join(root, 'new', 'reading-progress')
 const stateDir = path.join(root, 'new', 'ai-pipeline', 'state')
-const manifests = (await readdir(progressDir)).filter((f) => f.endsWith('.json'))
+const manifests = (await readdir(progressDir)).filter((f) => f.endsWith('.json') && f !== 'book-queue.json')
 const lines = []
 lines.push('# 阅读材料流水线进度表')
 lines.push('')

@@ -1,7 +1,7 @@
 // Stage 1 — headless equivalent of「一键处理（自动挑词）→ 加入生词本」for one article.
 // Usage: BOOK=elements-of-style IDX=1 node_modules/.bin/vite-node new/ai-pipeline/stage-dict.ts
 import path from 'node:path'
-import { mkdir, rm } from 'node:fs/promises'
+import { mkdir, rm, stat } from 'node:fs/promises'
 import {
   API,
   WORK_DIR,
@@ -12,7 +12,7 @@ import {
   loadDoc,
   loadLibrary,
   loadState,
-  saveLibrary,
+  saveLibrarySmart,
   saveState,
 } from './lib'
 import { dictionary, mwldLookupWord } from '../../src/adapters/dictionary'
@@ -59,6 +59,13 @@ async function acquireLock(dir: string, timeoutMs = 30 * 60 * 1000): Promise<voi
       return
     } catch (e: any) {
       if (e?.code !== 'EEXIST') throw e
+      try {
+        const st = await stat(dir)
+        if (Date.now() - st.mtimeMs > 10 * 60 * 1000) {
+          await rm(dir, { recursive: true, force: true })
+          continue
+        }
+      } catch {}
       if (Date.now() - t0 > timeoutMs) throw new Error('lock timeout: ' + dir)
       await new Promise((r) => setTimeout(r, 1500 + Math.floor(Math.random() * 1500)))
     }
@@ -74,7 +81,6 @@ async function main() {
   const level = 'cet6' as const
   const id = articleIdOf(book, idx)
   const state = await loadState(book, idx)
-  const tag = `${book}-${String(idx).padStart(3, '0')}`
   const log: string[] = []
   const out = (s: string) => {
     log.push(s)
@@ -94,9 +100,10 @@ async function main() {
   out(`tatoeba loaded=${tatoebaOk}`)
 
   const loaded = await loadLibrary()
-  await backupVocab(loaded.lib, tag)
+  await backupVocab(loaded.lib, book)
   const doc = await loadDoc(id)
   await backupDoc(doc)
+  const prevLib = loaded.lib
   let lib: VocabLibrary = loaded.lib
   let base = loaded.base
   const sentences: Sentence[] = doc.sentences
@@ -182,10 +189,12 @@ async function main() {
   out(`提交进生词本: committed=${committed}`)
   if (committed > 0) changed = true
 
+  let saveMode: 'delta' | 'put' | null = null
   if (changed) {
-    const nextBase = await saveLibrary(lib, base)
-    out(`saved library: base=${base} -> ${nextBase} items=${lib.items.length}`)
-    base = nextBase
+    const saved = await saveLibrarySmart(prevLib, lib, base)
+    out(`saved library (${saved.mode}): base=${base} -> ${saved.updatedAt} items=${lib.items.length}`)
+    base = saved.updatedAt
+    saveMode = saved.mode
   } else {
     out('library unchanged; skip save')
   }
@@ -202,6 +211,7 @@ async function main() {
     lemmaPairs: pairs.length,
     confusables: confResults.length,
     saved: changed,
+    saveMode,
     vocabItems: lib.items.length,
   }
   await saveState(state)

@@ -3,6 +3,7 @@
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
+import { gzipSync } from 'node:zlib'
 
 export const ROOT = process.cwd()
 export const API = process.env.APP_API || 'http://127.0.0.1:5173/api/store'
@@ -80,6 +81,7 @@ export async function http(url: string, init?: RequestInit): Promise<HttpResult>
 
 // ---- 3. vocab store ----
 import { hydrateSentenceTexts, compactSentenceTexts } from '../../src/core/vocab/sentenceTexts'
+import { diffVocabLibraries, shouldSendVocabDelta, countVocabDeltaChanges } from '../../src/core/vocab/delta'
 import type { VocabLibrary } from '../../src/types/document'
 
 export async function loadLibrary(): Promise<{ lib: VocabLibrary; base: string }> {
@@ -104,10 +106,56 @@ export async function saveLibrary(lib: VocabLibrary, base: string): Promise<stri
   return String(r.body?.updatedAt ?? '')
 }
 
-export async function backupVocab(lib: VocabLibrary, tag: string): Promise<string> {
-  const file = path.join(BACKUP_DIR, `vocab-${tag}.json`)
+export interface SmartSaveResult {
+  updatedAt: string
+  mode: 'delta' | 'put'
+  deltaChanges?: number
+}
+
+/**
+ * 增量优先保存：用服务端基线（compact 形态，即 GET 回来的形状）与当前库的 compact 形态做 diff，
+ * 通过 `shouldSendVocabDelta` 阈值后走 PATCH /vocab/delta（服务端本来就有该接口），
+ * 否则回退整库 PUT。prev 必须是本次修改前的 hydrated 库（与 base 版本对应）。
+ */
+export async function saveLibrarySmart(prev: VocabLibrary, next: VocabLibrary, base: string): Promise<SmartSaveResult> {
+  const t0 = Date.now()
+  const prevCompact = compactSentenceTexts(prev)
+  const nextCompact = compactSentenceTexts(next)
+  const delta = diffVocabLibraries(prevCompact, nextCompact)
+  if (delta && shouldSendVocabDelta(delta, prevCompact.items.length)) {
+    const r = await http(`${API}/vocab/delta`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'X-Vocab-Base': base },
+      body: JSON.stringify({ ...delta, baseUpdatedAt: base }),
+    })
+    if (r.status === 409) {
+      throw new Error(`PATCH /vocab/delta 409 conflict (base=${base}); re-read and retry`)
+    }
+    if (r.ok) {
+      const updatedAt = String(r.body?.updatedAt ?? base)
+      console.error(
+        `[vocab] delta saved changes=${countVocabDeltaChanges(delta)} items+${delta.upserts.length}/-${delta.removes.length} ${Date.now() - t0}ms`,
+      )
+      return { updatedAt, mode: 'delta', deltaChanges: countVocabDeltaChanges(delta) }
+    }
+    console.error(`[vocab] delta rejected status=${r.status}; fallback to full PUT`)
+  }
+  const updatedAt = await saveLibrary(next, base)
+  console.error(`[vocab] full PUT saved ${Date.now() - t0}ms`)
+  return { updatedAt, mode: 'put' }
+}
+
+/**
+ * 每本书只留一份「管线前基线」备份（gzip 压缩）。词库是全局共享的一份，
+ * 按篇各存一份整库快照会无限膨胀（2026-12-31 已到 18 GB / 367 份）。
+ * 每篇文章的 doc 备份仍由 backupDoc 单独保存（体积很小）。
+ */
+export async function backupVocab(lib: VocabLibrary, book: string): Promise<string> {
+  const file = path.join(BACKUP_DIR, `vocab-baseline-${book}.json.gz`)
   if (!existsSync(file)) {
-    await writeJson(file, lib)
+    await ensureDir(BACKUP_DIR)
+    const packed = gzipSync(Buffer.from(JSON.stringify(lib), 'utf8'), { level: 6 })
+    await writeFile(file, packed)
   }
   return file
 }

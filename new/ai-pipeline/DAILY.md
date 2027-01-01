@@ -1,4 +1,4 @@
-# 每天一本书 · 固定作业书（给 AI agent 的标准指令）
+# 每天 N 句 · 固定作业书（给 AI agent 的标准指令，默认 300 句/天）
 
 用户每天只需要一句话（不用说书名）：
 
@@ -11,8 +11,8 @@ AI agent 照下面执行。书名、是否做完、下一本是哪本，全部�
 
 - 不改 `src/`、`server/`、`tools/`；不调用项目配置的任何 AI API；不用 `npm run ai:agent` / `ai:pack`。
 - 所有读写只走本机 `http://127.0.0.1:5173` 的 `/api/store/*`（用 `new/ai-pipeline/*` 里的脚本）。
-- 一天只做一本：今天这本完成（全部篇目 `✔完成`）就停，不开下一本。
-- 默认 **lite 模式**：`auto_vocab`（自动标词入生词本）+ `lookup`（按本篇语境重查）+ `translate`（翻译）+ `language`（语言点）。不含 golden / listening（要完整模式给命令加 `--full`）。
+- **按日句子配额推进（默认 300 句/天，可用 `--quota=N` 调整）**：按“正文优先 → 短篇先做（按句数升序）→ 非正文（脚注/索引/年表/图表/附录/版权等）后置”的顺序做；当天新增译文句数（`state.stages.progress`：`translated - base`，逐轮累计）达到配额后不再开新篇/新一轮，**大篇可跨日续跑**（次日 `stage-apply` 会把昨日的 `translated` 记为新的 `base`，只算今天新增）；配额在本地日期 0 点重置，书做完了若还有配额，自动接着做下一本。
+- **只做三类 AI 内容（默认 lite 模式）**：① 生词：离线「一键处理（自动挑词）→ 加入生词本」(`dict` 阶段) + `auto_vocab` + `lookup` 按语境重查；② `translate` 翻译；③ `language` 语言点。其余（`golden` 金句课、`listening` 听力、`phrase`、`confusable`、`grammar_mark`、`example`、`lemma`、`pos` 等）一律略过，不要生成。
 - 原文断句有 OCR 残片时按残片语义作答，**不改正文**；答案必须忠实原文、语境义准确。
 - 书单已存在时，**默认不扫描目录**（不把用户新放的书插进来），只做书单里既定的任务；只有用户说“有新书导入 / 有新书”时才运行 `--scan` 追加。
 
@@ -21,13 +21,19 @@ AI agent 照下面执行。书名、是否做完、下一本是哪本，全部�
 1. **开始/续跑**（在仓库根目录，用 bash 或 PowerShell 都可以）：
 
    ```bash
-   node new/ai-pipeline/daily.mjs            # 不带书名：自动取书单下一本 → 缺则自动导入 → 推进到下一个“待作答”轮次
+   node new/ai-pipeline/daily.mjs            # 不带书名：自动取书 → 缺则自动导入 → 推进到下一个“待作答”轮次或今日配额用满（默认 300 句）
+   node new/ai-pipeline/daily.mjs --quota=300 # 显式指定今日句子配额
    node new/ai-pipeline/daily.mjs --full     # 同上的完整模式（含金句课/听力等）
    node new/ai-pipeline/daily.mjs --status   # 只看书单队列：总数 / 已完成 / 下一本
    ```
 
    - `daily.mjs` 取书顺序：**处理中 → 已导入待处理 → 待导入（自动导入后再做）**，同一档按书单序号。
-   - `daily.mjs` 会自动：给缺 `dict` 的文章补离线一键处理（挑词→补齐→入生词本）→ 对 raw 已写齐的轮次做 results + apply → 生成下一轮 jobs → 直到遇到「待作答」的轮次或整本完成。
+   - `daily.mjs` 会自动：给缺 `dict` 的文章补离线一键处理（挑词→补齐→入生词本，单进程批量）→ 对每篇调用 `stage-advance.ts`（**一个进程**里完成 results → apply → 下一轮 jobs → done 判定）→ 直到遇到「待作答」的轮次、今日配额满或整本完成。会打印 `[quota] 今日（YYYY-MM-DD）已完成 X/300 句`。
+   - 进度、保存与流程均已优化（只改 `new/ai-pipeline/`，不改 `src/`、`server/`）：
+     - **P1 增量保存**：`lib.ts` 的 `saveLibrarySmart` 用项目现成的 `diffVocabLibraries + shouldSendVocabDelta` 走 `PATCH /api/store/vocab/delta`（只发 upserts/removes/articleEntries/sentenceTexts 等），不满足条件自动回退整库 `PUT`；日志 `save=delta|put`。
+     - **P2 备份**：每书一份 gzip 基线 `backup/vocab-baseline-<book>.json.gz`（取最早的旧快照压缩生成；`cleanup-backups.mjs` 负责收敛并删除重复整库快照；每篇原文 `doc-*.before-pipeline.json` 保留）。`backup/` 已从 18GB 降到 23MB。
+     - **P3 单进程**：`stage-advance.ts` 串起 results/apply/下一轮 jobs；`stage-jobs.ts` 导出 `buildJobsRound`；`stage-apply.ts` 导出 `applyRound`。
+     - **P4**：translate/language 每块从 6 句合并为 12 句（`mergeSentenceJobs`，id 形如 `<首块id>-p1/p2`）；非正文标题后置；round-2 语境 `lookup` **保留**；`language` 仍覆盖全部句子。
    - 也可指定某一本：`node new/ai-pipeline/daily.mjs <book-key>`。
 
 2. **看它打印的 `>>> 需要 AI 作答`**（或 `--status`）：
@@ -45,7 +51,7 @@ AI agent 照下面执行。书名、是否做完、下一本是哪本，全部�
 
 3. **写齐后重跑第 1 步命令**：自动 results → apply → 生成下一轮；直到打印
    `🎉 BOOK DONE：<book-key> 全 N 篇完成`（同时自动刷新书单队列 / 进度表 / QA / EPUB 进度）。
-   - 若出现 `apply 有 N 条失败`：看 `work/<book>/<idx>/apply-<round>.log.txt` 的 lines 定位哪条 raw 格式/匹配不对，改 raw 后重跑命令即可。
+   - 若出现 `apply 有 N 条失败`：看 `work/<book>/<idx>/advance.log.txt`（或 `round-<round>.apply.json`）的 lines 定位哪条 raw 格式/匹配不对，改 raw 后重跑命令即可（`stage-advance` 遇到失败会以退出码 2 停下，不推进下一轮）。
    - 若某词 lemma 反复被重排（如 `unstudied`/`Moses`）：`daily.mjs` 的 apply 会自动做 lemmaFix，不用手工处理。
 
 4. **用户说“有新书导入 / 有新书”时**：
@@ -58,7 +64,9 @@ AI agent 照下面执行。书名、是否做完、下一本是哪本，全部�
    如果用户是先在应用界面导入的，先查 `/api/store/books` 是否已有同一本书，有则把该书的 key 填回 `book-queue.json` 对应条目（`key` 字段）再刷新，避免重复导入。
    然后按第 1 步继续（`daily.mjs` 无书名会自动取下一本）。
 
-5. **收尾汇报**：给用户报：书单总数 / 已完成数、今天完成的书（篇数 / 总句数 / 翻译+语言点覆盖）/ 生词本词条数 / 新增词 / QA 有无缺项 / 书单与进度表位置。并说明下一本是谁（不要开始做）。
+5. **收尾汇报**：给用户报：书单总数 / 已完成数、今日配额进度（X/300 句）与今天做完的篇目（篇数 / 句数 / 翻译+语言点覆盖）/ 生词本词条数 / 新增词 / QA 有无缺项（lite 下不检查 golden/听力）/ 进度表位置；同时说明便携阅读包已增量导出到 `new/reading-packs/<book>.pack.json`。并说明下一次从哪本哪篇继续。
+
+6. **便携阅读包（可选）**：每本书到达 `BOOK DONE` 时 `daily.mjs` 会自动运行 `node new/ai-pipeline/export-pack.mjs <book>`，把原文 ↔ 翻译 ↔ 语言点（逐句对应、内容哈希键）导出到 `new/reading-packs/<book>.pack.json`；未完成时也可手工运行导出当时已完成篇目。格式说明见 `new/reading-packs/README.md`。
 
 ## 关键文件
 
@@ -70,5 +78,12 @@ AI agent 照下面执行。书名、是否做完、下一本是哪本，全部�
 - `new/reading-progress/pipeline-progress.md`：总进度表（每本书 / 每篇文章 / 句数 / 翻译 / 语言点 / 词条）
 - `new/reading-progress/<book-key>.qa.md`：本书 QA
 - `new/reading-progress/epub-import-progress.md`：全部 EPUB 导入进度
+- `new/reading-packs/<book>.pack.json`：便携阅读包（原文+翻译+语言点逐句对应，内容哈希对齐，与 DB 解耦）；`new/reading-packs/README.md` 为格式与对齐规则
 - `new/ai-pipeline/state/<book>/<NNN>.json`：每篇状态
-- `new/ai-pipeline/backup/`：处理前备份
+- `new/ai-pipeline/backup/`：处理前备份（每书一份 gzip 词库基线 + 每篇原文 `.before-pipeline.json`）
+
+## Git 跟踪约定（new/ 目录）
+
+- `.gitignore` 仍然整目录忽略 `new/`；**已被跟踪的 17 个管线文件**（`DAILY.md`、`RUNBOOK.md`、`daily.mjs`、`lib.ts`、`stage-*.ts` 等）不受忽略影响，继续照常 `git add` / `git commit`，无需移动目录。
+- 新增的管线代码文件（如 `stage-advance.ts`、`stage-dict-batch.ts`、`cleanup-backups.mjs`、`export-pack.mjs`、`run.sh` 等）需要 `git add -f <file>` 强制加入跟踪一次，之后与普通文件一样。
+- **运行数据继续忽略、不要提交**：`new/ai-pipeline/work/`、`state/`、`backup/`、`cache/`、`new/reading-progress/`、`new/reading-packs/`（可随时重新生成或属于用户数据）。
