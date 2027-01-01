@@ -302,6 +302,17 @@
    `core/articlePackage.ts` 的 `articlePackageAliases`，引用同时匹配 `articleId` 和 `fileName`。
    测试钉住：`core/articleReset.test.ts`、`useArticleDataReset.test.tsx`、
    `server/sqliteLearning.purge.test.ts`、`server/storeApi.test.ts`、`ReaderApp.integration.test.tsx`。
+46. **管线批量处理/词库缓存/保存回退的坑**（2027-01-01）。`stage-dict-batch` 和 `stage-advance` 现在会在
+   同一进程里跨篇复用内存词库与 compact 基线（`new/ai-pipeline/lib.ts` 用 `/vocab/meta` 的 `updatedAt`
+   校验，`saveLibrarySmart` 成功后更新缓存、409 清缓存；`stage-dict-batch` 整批只在 409 时重载并重试一次）。
+   几个容易踩的点：① `stage-dict-batch` 的 `enrichWithDict` 只喂新增/缺口条目的子集再按原索引合并，
+   `dictLemmaPairs`/`dictConfusables` 只扫本批未查过的引用（`WeakSet`），别把整库 28k 条反复查；
+   ② 磁盘/进程缓存不能只信内存，必须让 `/vocab/meta` 校验或准备 409 重试；③ 多篇 `stage-advance`
+   批次输出用 `@@ADVANCE_BEGIN/END` 包裹，解析必须处理崩溃留下的不完整 block（daily 回退单篇
+   `runAdvance` 走原有重试）；④ `saveModeOfLine` 不能把 `save=delta-not` 当成 delta；
+   整库回退时 `lib.ts` 打 `WARN saveMode=put`，daily 末尾输出 `保存统计` 并告警 `put>0`。
+   测试钉住：`src/core/vocab/delta.test.ts`、`src/core/dictEnrich.test.ts`、
+   `server/vocabDelta.test.ts`、`new/ai-pipeline/pipeline.test.mjs`（`node --test` 11 项）。
 
 ## 四、人工用例（自动化覆盖不到的，登记在此）
 

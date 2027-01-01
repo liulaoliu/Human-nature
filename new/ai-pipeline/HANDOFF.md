@@ -22,7 +22,14 @@
 
 ## 2. Git 状态
 
-- 最新提交并已 push 到 `origin/main`（`git@github.com:liulaoliu/Human-nature.git`）：**`e302ebc`** `perf: 管线 P9 优化（批量预取/标题篇减词/48句块/120句上限/下一本预取/finalize/测试）`；工作区干净（tracked 文件无改动；`new/` 运行数据被忽略）。
+- P9 基线提交：**`e302ebc`** `perf: 管线 P9 优化（批量预取/标题篇减词/48句块/120句上限/下一本预取/finalize/测试）`。
+- 2027-01-01 写库/读库/快照优化（第 1–5 项）已按主题提交：
+  - `879897e` `perf: 优化词库增量 diff 与管线保存开销`（第 1 项）
+  - `7f862eb` `perf: 词库增量快照放宽间隔并改为后台执行`（第 4 项）
+  - `50cc14f` `perf: dict 批处理复用词库并只扫描新增/缺失词条`（第 2 项）
+  - `80f7d6e` `perf: 管线进程内缓存词库并批量复用 stage-advance`（第 3 项）
+  - `d38319b` `perf: 统计并告警词库整库 PUT 回退`（第 5 项）
+- 当前工作区：代码与文档同步提交后干净（`new/` 运行数据仍被忽略）；本轮未改服务器进程/数据库内容。
 - `.gitignore` 仍忽略整个 `new/`；管线源码靠 `git add -f <文件>` 维护，`git add` 不加 `-f` 会被拒（`The following paths are ignored ... new`）。已跟踪的关键文件：`new/ai-pipeline/{DAILY.md,RUNBOOK.md,HANDOFF.md,daily.mjs,pure.mjs,prefetch-next.mjs,finalize.mjs,pipeline.test.mjs,lib.ts,lock.ts,stage-*.ts,dist/stage-*.mjs,...}`。
 - **运行数据不要提交**：`new/ai-pipeline/work/`、`state/`、`backup/`、`cache/`、`new/reading-progress/`、`new/reading-packs/`。
 
@@ -49,7 +56,16 @@
 5. 整本完成后 daily 会自动刷新；之后书单下一本用 `node new/ai-pipeline/book-queue.mjs --next` 查看。#2 已导入并 dict 完，可直接 `daily.mjs --quota=N --batch=4`（不带书名会自动取 #2）。
 6. 剩余 ≤30 篇时 daily 会自动后台启动 `prefetch-next.mjs`（预取下一本 → 导入 → dict）；无需手动干预。
 
-## 4. P9 优化（已全部验证并提交 `e302ebc`）
+## 4. 2027-01-01 写库/读库/快照优化（第 1–5 项，已提交）
+
+- 第 1 项：`src/core/vocab/delta.ts` 语义深比较 + `VocabDiffHints`；`lib.ts` 复用 compact 基线；管线三处去掉 `structuredClone`；隔离 DB 副本实测 `deltaChanges=13`、`mode=delta`、无回退。
+- 第 2 项：`stage-dict-batch.ts` 整批复用 `LoadedLibrary`，仅 409 重载重试；`enrichWithDict` 只喂缺口条目（新增 `needsDictEnrich`），`dictLemmaPairs` / `dictConfusables` 只扫本批新引用。
+- 第 3 项：`lib.ts` 模块词库缓存用 `/vocab/meta` 校验 `updatedAt`；`stage-advance.ts` 支持 `IDX=a,b,c` 多篇同进程，`daily.mjs` 按配额/批次合批复用并保留单篇重试；`parseAdvanceBlocks` 有单测。
+- 第 4 项：`server/vocabSnapshot.ts` 后台快照调度，间隔 30 分钟，PATCH 返回后 `setImmediate` + 异步 gzip；`docs/STORAGE.md` 已同步。
+- 第 5 项：`lib.ts` 输出 `WARN saveMode=put`；`daily.mjs` 汇总 `保存统计` 并告警整库 PUT 回退；`pure.mjs` 新增 `saveModeOfLine` / `tallySaveModes` 测试。
+- 测试：`node --test new/ai-pipeline/pipeline.test.mjs` 11 项通过；`npm run gates` 全绿（397 files / 3426 passed / 5 skipped）。详见 `RUNBOOK.md` 同名章节。
+
+## 5. P9 优化（已全部验证并提交 `e302ebc`）
 
 - **A 批量预取**：`DEFAULT_BATCH=4`（`pure.mjs`），`daily.mjs` 默认 `BATCH=4`。
 - **B 纯标题篇减词**：`isHeadingOnly(sentences)`（`§ N.` 单独成句 ≥20%，或 ≤12 句且平均 ≤5 词）→ `auto_vocab` 要 8–12 词；正文 20–30 词；写入 `state.stages.headingOnly`。
@@ -59,22 +75,22 @@
 - **H 测试**：`node --test new/ai-pipeline/pipeline.test.mjs`（9 项）；`npm run gates:static` 通过（EXIT=0）。
 - 实测记录：133、218、267、114 四篇全部单轮完成（各 3 jobs、`save=delta`、`round=2 total=0`）；F 预取 `the-story-of-mankind` 66 篇导入 + dict 全部完成。
 
-## 5. 接下来要做的（按优先级）
+## 6. 接下来要做的（按优先级）
 
 1. **写 raw / 继续阅读任务**：先处理 §1 里的 `132`、`150`，再按 §3 循环：`daily --quota=<更大值> --batch=4` → 写 PENDING raw → 重跑 daily → 循环 → 定期 `finalize.mjs`。
    - 注意当日配额：2027-01-01 已 2786/2900；次日（2027-01-02）重置为 0，可用默认 300 或指定更大值。
 2. 需要时可继续优化管线：保持“只动 `new/ai-pipeline/`、不改 `src/`、`server/`、`tools/`”的原则；纯判断/解析先抽 `pure.mjs` 并补 `pipeline.test.mjs`；改 `stage-*.ts` 后 `node new/ai-pipeline/build-bundles.mjs` 重建 dist（daily 也会在源文件较新时自动重建）。
 3. 不要创建自动化定时任务（用户明确不要）。
 
-## 6. 关键文件地图（全部在 `new/ai-pipeline/`）
+## 7. 关键文件地图（全部在 `new/ai-pipeline/`）
 
-- `pure.mjs`：无 I/O 纯函数（`MERGED_CHUNK`、`DEFAULT_ROUND_SENTENCE_LIMIT`、`DEFAULT_BATCH`、`MAX_AUTO_WORDS`、`roundSentenceLimit`、`isHeadingOnly`、`autoPickRange`、`buildAutoVocabPrompt`、`extractAutoVocabTable`、`pickNextQueueEntry`）。
-- `pipeline.test.mjs`：`node --test` 单测（9 项）。
+- `pure.mjs`：无 I/O 纯函数（`MERGED_CHUNK`、`DEFAULT_ROUND_SENTENCE_LIMIT`、`DEFAULT_BATCH`、`MAX_AUTO_WORDS`、`roundSentenceLimit`、`isHeadingOnly`、`autoPickRange`、`buildAutoVocabPrompt`、`extractAutoVocabTable`、`pickNextQueueEntry`、`parseAdvanceBlocks`、`saveModeOfLine`、`tallySaveModes`）。
+- `pipeline.test.mjs`：`node --test` 单测（11 项）。
 - `lib.ts`：加载/保存（`saveLibrarySmart` 增量 PATCH `/vocab/delta`，失败回退整库 PUT；备份；doc 备份；fetch patch 读离线词典）。
 - `lock.ts`：PID 存活文件锁。
 - `stage-jobs.ts` → `buildJobsRound`（lite 只保留 auto_vocab/translate/language，合并 lookup 进 7 列表格；48 句块；120 句上限；headingOnly）。
 - `stage-apply.ts` → `applyRound`（调 app 的 `createApplyTaskResult`；combined auto_vocab→lookup；lemmaFix；写 state）。
-- `stage-advance.ts`：单进程链（results→apply→下轮 jobs→done）。
+- `stage-advance.ts`：单进程链（results→apply→下轮 jobs→done）；支持 `IDX=a,b,c` 多篇复用进程内词库缓存。
 - `stage-dict-batch.ts` / `stage-dict.ts`：离线一键挑词。
 - `daily.mjs`：每日入口（配额、batch、非正文跳过、advance、收尾、F 预取）。
 - `build-bundles.mjs`：esbuild → `dist/stage-advance.mjs`、`dist/stage-dict-batch.mjs`。
@@ -83,7 +99,7 @@
 - 状态/产物：`state/<book>/<NNN>.json`；`work/<book>/<NNN>/round-N/{raw/, manifest.json, *.md, round-N.results.json, apply.json, advance.log.txt}`；`work/<book>/dict-batch.log.txt`；`new/reading-progress/pipeline-progress.md`、`<book>.qa.md`、`epub-import-progress.md`；`new/reading-packs/<book>.pack.json`。
 - 文档：`DAILY.md`（每天固定流程）、`RUNBOOK.md`（机制/排错/历次优化 P1–P9）。
 
-## 7. 坑 / 注意事项
+## 8. 坑 / 注意事项
 
 - **“卡住”多半是 dict/import 在跑**：`prefetch-next.mjs` 要导入 EPUB 并给下一本全部文章跑离线挑词，几分钟很正常；用后台启动（如 `nohup node … &`）或等它跑完，别以为死锁。它带 `prefetch-next.lock`（PID），重复启动会直接跳过。
 - 本机通过 `http://127.0.0.1:5173/api/store` 访问真实库；不要绕开应用直接改 SQLite。保存日志看 `save=delta|put`；长期回退 PUT 查 `[vocab] delta null`。

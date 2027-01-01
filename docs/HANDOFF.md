@@ -1,6 +1,26 @@
 # 交接记录
 
-最近一次：**2026-12-25** · 上一次：**2026-12-04**
+最近一次：**2027-01-01** · 上一次：**2026-12-25**
+
+## 2027-01-01（管线写库/读库/快照优化 1–5）
+
+> 状态：**代码、测试、文档已提交**；已跑全量 `npm run gates`（397 files / 3426 passed / 5 skipped，静态门禁全绿）。
+> 管线细节见 `new/ai-pipeline/HANDOFF.md` 与 `RUNBOOK.md` 同名章节；数据存储口径已同步 `docs/STORAGE.md`。
+
+- 提交（按主题）：
+  - `879897e` 优化词库增量 diff 与管线保存开销：`src/core/vocab/delta.ts` 改 JSON 语义深比较 + hydrated 引用变化提示，
+    管线去掉每轮 `structuredClone`、复用 compact 基线；隔离 DB 副本实测 `mode=delta`、`deltaChanges=13`、无回退。
+  - `7f862eb` 词库 delta 快照放宽到 30 分钟并改为 PATCH 返回后后台执行；调度抽到 `server/vocabSnapshot.ts`。
+  - `50cc14f` dict 批处理整批复用词库/基线，仅 409 重载重试；`enrichWithDict`/`dictLemmaPairs`/`dictConfusables`
+    只扫新增或缺口词条（`needsDictEnrich` + `WeakSet`）。
+  - `80f7d6e` 管线进程内缓存词库（`/vocab/meta` 的 `updatedAt` 校验；保存后更新、409 清空）；`stage-advance` 支持
+    `IDX=a,b,c` 多篇复用，`daily` 合批并把中断回退单篇重试；`parseAdvanceBlocks` 有单测。
+  - `d38319b` 只读告警：`lib.ts` 输出 `WARN saveMode=put`；`daily` 输出 `[vocab] 保存统计` 与 PUT 回退告警；
+    `pure.mjs` 新增 `saveModeOfLine`/`tallySaveModes` 测试。
+- 未实施（用户确认跳过/后续）：单篇 `PUT /articles/:id` 局部更新接口、词典加载优化，以及应用本体四项
+  （IndexedDB op log 压缩、digest 分页、覆盖导入前快照、异盘备份）。
+- 测试：`node --test new/ai-pipeline/pipeline.test.mjs` 11 项通过；`server/vocabDelta.test.ts` 7 项通过；
+  `docs/TESTING.md` §三 补第 46 条管线缓存/保存回退踩坑。
 
 ## 2026-12-25（T6 根治：服务端 v18 + 客户端 delta/op log + R-8）
 

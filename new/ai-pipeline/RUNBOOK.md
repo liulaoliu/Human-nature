@@ -101,3 +101,45 @@ node node_modules\vite-node\vite-node.mjs new/ai-pipeline/stage-dict.ts 2>&1 | O
 - **G**：`finalize.mjs <book>` 一次跑完 progress / qa / epub-progress / export-pack / today-summary / rem-sentences / book-queue。
 - **H**：`stage-apply.ts` 的合并表解析改用 `extractAutoVocabTable`；`daily.mjs` 的 `ensureBundles()` 监控列表加入 `pure.mjs`。
 - 实测（2027-01-01）：133、218 各 34 句，各生成 3 个 job（translate/language 各 1 个 48 句块），`--batch=2` 一次预生成 2 篇；写齐 raw 后一次 apply：`APPLIED round=1 ok=3 fail=0 save=delta translated=34`，`round=2 total=0 done=true`；F 预取 `the-story-of-mankind`（66 篇）导入成功并完成全部 dict。
+
+## 2027-01-01 写库/读库/快照优化（第 1–5 项，已提交 `879897e` / `50cc14f` / `80f7d6e` / `d38319b` / `7f862eb`）
+
+> 本轮范围例外：除 `new/ai-pipeline/` 外，同步改了两个 core 纯函数和快照实现：
+> `src/core/vocab/delta.ts` + `delta.test.ts`、`src/core/dictEnrich.ts` + `dictEnrich.test.ts`、
+> `server/sqliteStore.ts` + 新增 `server/vocabSnapshot.ts` + `server/vocabDelta.test.ts`、`docs/STORAGE.md`。
+>
+> **修正历史记录**：P8 里「部分应用器原地改库，所以必须 `structuredClone(loaded.lib)`」的判断不成立——
+> 各应用器均不可变返回新对象/数组；本轮已移除每轮 clone，改用 hydrated 引用变化提示 + JSON 语义深比较。
+
+- **第 1 项 增量 diff 提速**：`src/core/vocab/delta.ts` 的 `sameJson` 改为真正 JSON 语义深比较
+  `jsonEqual`（忽略 undefined 键，不依赖对象键顺序），新增 `VocabDiffHints` / `diffHintsFromHydrated(prev, next)`；
+  `lib.ts` 直接复用 `GET /vocab` 的 compact 基线作 `prevCompact`，`saveLibrarySmart` 返回更新后的 `compact`；
+  `stage-apply.ts` / `stage-dict.ts` / `stage-dict-batch.ts` 去掉每轮 `structuredClone`；hints 只对新增/变更 key
+  深比较，未动条目按引用快速跳过。实测本机 28k 词库 `jsonEqual` 路径约 153ms（vs stringify 对比约 281ms）。
+  隔离 DB 副本（5197）真实 `loadLibrary + markWord + saveLibrarySmart` 验证：`mode=delta`、
+  `deltaChanges=13`（items+1/-0）、`prevUnchanged=true`、无 `saveMode=put` 回退；`tLoad≈6.2s`、`tSave≈0.74s`。
+- **第 2 项 dict 批处理**：`stage-dict-batch.ts` 整批共用一份 `LoadedLibrary`（首次 `loadLibrary`，之后直接复用
+  `lib` + `compact` + `base`），仅当保存 409 时清缓存、重新 `loadLibrary` 并重试当前篇（最多 2 次）。
+  `enrichWithDict` 新增 `needsDictEnrich`（只喂还有可补字段的未扫描条目，按原索引合并回库）；
+  `dictLemmaPairs` / `dictConfusables` 只处理本批新出现/变更的条目引用（`WeakSet`），不反复扫整库；
+  `state.stages.dict` 字段和日志格式保持不变。
+- **第 3 项 进程内词库缓存 + 多篇复用**：`lib.ts` 增加模块级 `libraryCache`，`loadLibrary()` 命中缓存时先查
+  `GET /vocab/meta` 比对 `updatedAt`，不一致才回退全量 `GET /vocab`；`saveLibrarySmart` 保存成功后更新缓存，
+  409/异常清缓存；`clearLibraryCache()` 可手工清。`stage-advance.ts` 支持 `IDX=a,b,c` 多篇同进程顺序执行
+  （输出 `@@ADVANCE_BEGIN <idx>` / `@@ADVANCE_END <idx> <outcome>`，遇到 failed 停）；`daily.mjs` 在配额与
+  `--batch` 限制内把多篇合批给同一个 `stage-advance` 进程，使进程内缓存跨篇复用；中断的 block 回退原有
+  单篇 `runAdvance`（保留 5 次重试）；纯解析 `parseAdvanceBlocks` 抽到 `pure.mjs` 并补测试。
+- **第 4 项 delta 快照后台化**：`server/sqliteStore.ts` 的 `saveVocabDelta` 不再 await 快照；快照调度抽到
+  `server/vocabSnapshot.ts`：间隔从 10 分钟放宽到 **30 分钟**（首版必留），`PATCH` 返回后 `setImmediate`
+  后台读取 + 异步 gzip 写入，同时间只运行一个任务；写前复查 store 未关闭且最新快照时间未变化，避免并发重复；
+  `stage-advance`/`stage-apply` 的保存路径不受 PATCH 返回时机影响。`sqliteStore.ts` 重新导出
+  `VOCAB_DELTA_SNAPSHOT_MIN_INTERVAL_MS` 保持兼容；`docs/STORAGE.md` 已同步。
+- **第 5 项 整库 PUT 回退观测**：`lib.ts` 回退 PUT 时 stderr 输出
+  `[vocab] WARN saveMode=put 整库 PUT 回退 ...`（并保留 `delta null` / `delta rejected` 诊断）；
+  `daily.mjs` 累计本轮 `save=delta|put|none`，每个 `put` 立即告警，末尾打印
+  `[vocab] 保存统计：delta=N put=M none=K`；`put>0` 再输出整库 PUT 回退告警和涉及篇目。
+  `pure.mjs` 新增 `saveModeOfLine` / `tallySaveModes`（避免把 `save=delta-not` 误判），`pipeline.test.mjs`
+  补回归测试。
+- **测试**：`node --test new/ai-pipeline/pipeline.test.mjs` 11 项通过；`npm run gates` 全绿
+  （397 test files / 3426 passed / 5 skipped；架构 R1–R10、上帝文件、hook 体量、ESLint、vocab-sense 均通过）。
+  改 `stage-*.ts`/`lib.ts` 后记得 `node new/ai-pipeline/build-bundles.mjs` 重建 `dist/`。

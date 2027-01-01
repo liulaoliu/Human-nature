@@ -50,6 +50,11 @@ AI agent 照下面执行。书名、是否做完、下一本是哪本，全部�
        - **F 下一本预取**：当前书剩余 ≤30 篇时 `daily.mjs` 末尾后台启动 `prefetch-next.mjs`（日志 `work/prefetch-next.log`，锁 `work/prefetch-next.lock`）：刷新书单 → 取下一本 → 未导入则 `tools/import-reading-epub.mjs` 导入 → 重新刷新书单取 key → 用 `dist/stage-dict-batch.mjs`（`BOOK=<key>`）预跑离线挑词。失败只写日志，不影响当前书。
        - **G 收尾脚本**：`node new/ai-pipeline/finalize.mjs <book>` 一次刷新 progress / qa / epub-progress / export-pack / today-summary / rem-sentences / book-queue。
        - **H 测试**：`pure.mjs` 纯函数（`roundSentenceLimit` / `isHeadingOnly` / `autoPickRange` / `buildAutoVocabPrompt` / `extractAutoVocabTable` / `pickNextQueueEntry`）+ `pipeline.test.mjs` 9 项通过；`stage-apply.ts` 复用 `extractAutoVocabTable`。
+     - **P10 写库/读库/快照优化**（2027-01-01，第 1–5 项）：
+       - 管线增量 diff 改 JSON 语义深比较 + hydrated 引用变化提示，去掉每轮 `structuredClone`；dict 批处理整批复用词库/基线，仅 409 重载重试，`enrichWithDict`/`dictLemmaPairs`/`dictConfusables` 只扫新增或缺口条目。
+       - `lib.ts` 进程内缓存词库并按 `GET /vocab/meta` 的 `updatedAt` 校验；`daily.mjs` 会把配额/批次内的多篇合并给同一个 `stage-advance` 进程（`IDX=a,b,c`）复用缓存，避免每篇重拉整库；单篇/崩溃仍保留原重试路径。
+       - 词库 delta 快照改为 30 分钟节流 + PATCH 返回后后台执行；`daily.mjs` 末尾新增 `[vocab] 保存统计：delta=… put=… none=…`，出现 `saveMode=put` 会立即和末尾告警（查 `[vocab] delta null` / `delta rejected`）。
+       - 字典细节/测试见 `RUNBOOK.md` 同名章节；`pipeline.test.mjs` 现 11 项（新增多篇输出解析、saveMode 统计）。
     - 也可指定某一本：`node new/ai-pipeline/daily.mjs <book-key>`。
 
 2. **看它打印的 `>>> 需要 AI 作答`**（或 `--status`）：
