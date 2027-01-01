@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { enrichWithDict } from './dictEnrich'
+import { enrichWithDict, needsDictEnrich } from './dictEnrich'
 import { parseEcdict } from './ecdict'
 import { createLibrary, markWord } from './vocab'
 import { TEST_NOW, vocabItem } from './testFixtures'
@@ -100,6 +100,49 @@ describe('enrichWithDict', () => {
     const it = out.library.items[0]
     expect(it.meaning).toBe('交往；厮混')
     expect(it.partOfSpeech).toBeNull()
+  })
+
+  it('needsDictEnrich 只对还有可补字段的条目为真，已补齐或手动清空的跳过', () => {
+    expect(needsDictEnrich(vocabItem({ word: 'hobble', lemma: 'hobble' }))).toBe(true)
+    expect(
+      needsDictEnrich(
+        vocabItem({
+          word: 'hobble',
+          lemma: 'hobble',
+          phonetic: "/'hɒbl/",
+          partOfSpeech: 'v.',
+          meaning: '阻碍',
+          definition: 'prevent',
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      needsDictEnrich(
+        vocabItem({
+          word: 'hobble',
+          lemma: 'hobble',
+          phonetic: "/'hɒbl/",
+          partOfSpeech: 'v.',
+          meaning: null,
+          definition: 'prevent',
+          fieldSources: { meaning: 'manual' },
+        }),
+      ),
+    ).toBe(false)
+    // 只锁了释义，别的空字段仍值得补
+    expect(
+      needsDictEnrich(
+        vocabItem({
+          word: 'hobble',
+          lemma: 'hobble',
+          phonetic: null,
+          partOfSpeech: 'v.',
+          meaning: null,
+          definition: 'prevent',
+          fieldSources: { meaning: 'manual' },
+        }),
+      ),
+    ).toBe(true)
   })
 
   it('手动清空的字段不再被词典补回（只锁该字段，别的字段照补）', () => {

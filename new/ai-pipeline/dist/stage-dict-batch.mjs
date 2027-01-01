@@ -1519,6 +1519,9 @@ async function putVocabCompact(compact, base) {
   if (!r.ok) throw new Error(`PUT /vocab failed ${r.status} ${r.text.slice(0, 300)}`);
   return String(r.body?.updatedAt ?? "");
 }
+function isConflictError(e) {
+  return e instanceof Error && /409 conflict/.test(e.message);
+}
 function canonicalizeForDelta(prev, next) {
   const keyOfItem = (x) => typeof x?.id === "string" && x.id ? x.id : null;
   const keyOfEntry = (x) => typeof x?.articleId === "string" && x.articleId && typeof x?.lemma === "string" && x.lemma ? x.articleId + "\0" + x.lemma : null;
@@ -1846,6 +1849,10 @@ async function loadTatoeba(base = "") {
 init_ecdict();
 init_sense();
 init_vocab();
+function needsDictEnrich(item) {
+  const sources = item.fieldSources;
+  return !item.phonetic && sources?.phonetic !== "manual" || !item.partOfSpeech || !item.meaning && sources?.meaning !== "manual" || !item.definition && sources?.definition !== "manual";
+}
 function enrichWithDict(library, dict2, mwld2, now = /* @__PURE__ */ new Date()) {
   const iso = now.toISOString();
   let filled = 0;
@@ -1984,124 +1991,174 @@ function batchItemsFromWords(sentences, words, via) {
     return { word: w, sentence: s?.text ?? "", sentenceId: s?.id ?? null, via };
   });
 }
-async function dictOne(book, idx, dictReady) {
+async function dictOne(book, idx, dictReady, cache) {
   const level = "cet6";
   const id = articleIdOf(book, idx);
   const state = await loadState(book, idx);
   const out = (s) => process.stdout.write(s + "\n");
-  const t0 = Date.now();
-  out(`[dict] ${id} (${(/* @__PURE__ */ new Date()).toISOString()})`);
   const lock = path3.join(WORK_DIR, ".apply-lock");
-  let committed = 0;
   await acquireLock(lock);
   try {
     const dict2 = dictReady.dict;
     if (!dict2) throw new Error("dictionary not loaded");
     const tatoebaOk = dictReady.tatoebaOk;
-    const loaded = await loadLibrary();
-    await backupVocab(loaded.lib, book);
     const doc = await loadDoc(id);
-    await backupDoc(doc);
-    const prevLib = loaded.lib;
-    const prevCompact = loaded.compact;
-    let lib = loaded.lib;
-    let base = loaded.base;
     const sentences = doc.sentences;
-    let changed = false;
     const words = pickAboveLevelWords(dict2, sentences.map((s) => s.text).join(" "), level, Number.POSITIVE_INFINITY);
     const picked = batchItemsFromWords(sentences, words, "dict");
-    const libLemmas = new Set(lib.items.map((it) => it.lemma));
-    const fresh = [];
-    const seen = /* @__PURE__ */ new Set();
-    for (const b of picked) {
-      const key = lemmaOf(b.word);
-      if (libLemmas.has(key) || seen.has(key)) continue;
-      seen.add(key);
-      fresh.push(b);
-    }
-    const r1 = enrichWithDict(lib, dict2, (w) => mwldLookupWord(w), /* @__PURE__ */ new Date());
-    if (r1.filled > 0) {
-      lib = r1.library;
-      changed = true;
-    }
-    let tatoebaRows = 0;
-    if (tatoebaOk) {
-      const targets = articleEntryViews(lib, id, true).map((v) => v.item).filter((it) => !hasOwnExamples(it));
-      const lookup = (it) => tatoebaExamples(it.word, it.lemma).map((e) => ({ text: e.en, translation: e.zh }));
-      const rows = collectOfflineExampleRows(targets, lookup);
-      tatoebaRows = rows.length;
-      if (rows.length) {
-        lib = applyExamples(lib, rows, /* @__PURE__ */ new Date(), "tatoeba");
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const t0 = Date.now();
+      out(`[dict] ${id} (${(/* @__PURE__ */ new Date()).toISOString()})`);
+      const loaded = cache.loaded ?? (cache.loaded = await loadLibrary());
+      await backupVocab(loaded.lib, book);
+      await backupDoc(doc);
+      const prevLib = loaded.lib;
+      const prevCompact = loaded.compact;
+      let lib = loaded.lib;
+      let base = loaded.base;
+      let changed = false;
+      let committed = 0;
+      const libLemmas = new Set(lib.items.map((it) => it.lemma));
+      const fresh = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const b of picked) {
+        const key = lemmaOf(b.word);
+        if (libLemmas.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        fresh.push(b);
+      }
+      let enriched = 0;
+      const enrichCandidates = [];
+      for (let i = 0; i < lib.items.length; i++) {
+        const it = lib.items[i];
+        if (!it || cache.enrichScanned.has(it)) continue;
+        cache.enrichScanned.add(it);
+        if (needsDictEnrich(it)) enrichCandidates.push({ item: it, index: i });
+      }
+      if (enrichCandidates.length) {
+        const r1 = enrichWithDict(
+          { ...lib, items: enrichCandidates.map((c) => c.item) },
+          dict2,
+          (w) => mwldLookupWord(w),
+          /* @__PURE__ */ new Date()
+        );
+        enriched = r1.filled;
+        if (r1.filled > 0) {
+          const nextItems = lib.items.slice();
+          for (let j = 0; j < enrichCandidates.length; j++) {
+            const c = enrichCandidates[j];
+            const updated = r1.library.items[j];
+            if (c && updated && updated !== c.item) nextItems[c.index] = updated;
+          }
+          lib = { ...lib, items: nextItems };
+          changed = true;
+        }
+      }
+      let tatoebaRows = 0;
+      if (tatoebaOk) {
+        const targets = articleEntryViews(lib, id, true).map((v) => v.item).filter((it) => !hasOwnExamples(it));
+        const lookup = (it) => tatoebaExamples(it.word, it.lemma).map((e) => ({ text: e.en, translation: e.zh }));
+        const rows = collectOfflineExampleRows(targets, lookup);
+        tatoebaRows = rows.length;
+        if (rows.length) {
+          lib = applyExamples(lib, rows, /* @__PURE__ */ new Date(), "tatoeba");
+          changed = true;
+        }
+      }
+      const lemmaCandidates = [];
+      for (const it of lib.items) {
+        if (cache.lemmaScanned.has(it)) continue;
+        cache.lemmaScanned.add(it);
+        if (isDictWord(it)) lemmaCandidates.push(it);
+      }
+      const pairs = lemmaCandidates.length ? dictLemmaPairs(dict2, lemmaCandidates) : [];
+      if (pairs.length) {
+        lib = dedupeLibrary(applyLemmaMap(lib, pairs));
         changed = true;
       }
-    }
-    const pairs = dictLemmaPairs(dict2, lib.items);
-    if (pairs.length) {
-      lib = dedupeLibrary(applyLemmaMap(lib, pairs));
-      changed = true;
-    }
-    const confResults = [];
-    for (const it of lib.items) {
-      if (!isWordEntry(it) || it.confusables?.length || !it.meaning) continue;
-      const conf = dictConfusables(dict2, it.word);
-      if (conf.length >= 3) confResults.push({ word: it.word, confusables: conf });
-    }
-    if (confResults.length) {
-      lib = applyConfusables(lib, confResults, "dict");
-      changed = true;
-    }
-    committed = 0;
-    for (const b of fresh) {
-      const r = markWord(lib, {
-        word: b.word,
-        articleId: doc.title || id || "\u624B\u52A8\u7C98\u8D34",
-        fileName: id,
-        sentenceId: b.sentenceId,
-        sentenceText: b.sentence,
-        origin: "auto",
-        via: "dict"
-      });
-      lib = r.library;
-      committed++;
-    }
-    if (committed > 0) changed = true;
-    let saveMode = null;
-    if (changed) {
-      const saved = await saveLibrarySmart(prevLib, lib, base, { prevCompact });
-      base = saved.updatedAt;
-      saveMode = saved.mode;
-    }
-    state.title = doc.title;
-    state.stages.dict = {
-      at: (/* @__PURE__ */ new Date()).toISOString(),
-      level,
-      picked: picked.length,
-      fresh: fresh.length,
-      committed,
-      enriched: r1.filled,
-      tatoebaRows,
-      lemmaPairs: pairs.length,
-      confusables: confResults.length,
-      saved: changed,
-      saveMode,
-      vocabItems: lib.items.length
-    };
-    await saveState(state);
-    out(
-      `  done ${id}: picked=${picked.length} fresh=${fresh.length} committed=${committed} filled=${r1.filled} tatoeba=${tatoebaRows} pairs=${pairs.length} conf=${confResults.length} items=${lib.items.length} save=${saveMode ?? "none"} (${Date.now() - t0}ms)`
-    );
-    process.stdout.write(
-      "RESULT " + JSON.stringify({
-        id,
+      const confResults = [];
+      const confCandidates = [];
+      for (const it of lib.items) {
+        if (cache.confScanned.has(it)) continue;
+        cache.confScanned.add(it);
+        if (!isWordEntry(it) || it.confusables?.length || !it.meaning) continue;
+        confCandidates.push(it);
+      }
+      for (const it of confCandidates) {
+        const conf = dictConfusables(dict2, it.word);
+        if (conf.length >= 3) confResults.push({ word: it.word, confusables: conf });
+      }
+      if (confResults.length) {
+        lib = applyConfusables(lib, confResults, "dict");
+        changed = true;
+      }
+      committed = 0;
+      for (const b of fresh) {
+        const r = markWord(lib, {
+          word: b.word,
+          articleId: doc.title || id || "\u624B\u52A8\u7C98\u8D34",
+          fileName: id,
+          sentenceId: b.sentenceId,
+          sentenceText: b.sentence,
+          origin: "auto",
+          via: "dict"
+        });
+        lib = r.library;
+        committed++;
+      }
+      if (committed > 0) changed = true;
+      let saveMode = null;
+      let savedCompact = prevCompact;
+      let savedBase = base;
+      if (changed) {
+        try {
+          const saved = await saveLibrarySmart(prevLib, lib, base, { prevCompact });
+          savedBase = saved.updatedAt;
+          savedCompact = saved.compact;
+          saveMode = saved.mode;
+        } catch (e) {
+          if (isConflictError(e) && attempt < 2) {
+            cache.loaded = null;
+            out(`  [dict] ${id} vocab conflict; reloading library and retrying (${attempt + 1}/2)`);
+            continue;
+          }
+          throw e;
+        }
+      }
+      cache.loaded = { lib, compact: savedCompact, base: savedBase };
+      state.title = doc.title;
+      state.stages.dict = {
+        at: (/* @__PURE__ */ new Date()).toISOString(),
+        level,
+        picked: picked.length,
+        fresh: fresh.length,
         committed,
-        enriched: r1.filled,
+        enriched,
         tatoebaRows,
         lemmaPairs: pairs.length,
         confusables: confResults.length,
-        vocabItems: lib.items.length,
-        api: API
-      }) + "\n"
-    );
+        saved: changed,
+        saveMode,
+        vocabItems: lib.items.length
+      };
+      await saveState(state);
+      out(
+        `  done ${id}: picked=${picked.length} fresh=${fresh.length} committed=${committed} filled=${enriched} tatoeba=${tatoebaRows} pairs=${pairs.length} conf=${confResults.length} items=${lib.items.length} save=${saveMode ?? "none"} (${Date.now() - t0}ms)`
+      );
+      process.stdout.write(
+        "RESULT " + JSON.stringify({
+          id,
+          committed,
+          enriched,
+          tatoebaRows,
+          lemmaPairs: pairs.length,
+          confusables: confResults.length,
+          vocabItems: lib.items.length,
+          api: API
+        }) + "\n"
+      );
+      return;
+    }
   } finally {
     await releaseLock(lock);
   }
@@ -2151,11 +2208,17 @@ async function main() {
   const dict2 = dictionary();
   const tatoebaOk = await loadTatoeba("");
   console.log(`[dict-batch] dict loaded=${!!dict2} tatoeba=${tatoebaOk}`);
+  const cache = {
+    loaded: null,
+    enrichScanned: /* @__PURE__ */ new WeakSet(),
+    lemmaScanned: /* @__PURE__ */ new WeakSet(),
+    confScanned: /* @__PURE__ */ new WeakSet()
+  };
   let ok = 0;
   let fail = 0;
   for (const idx of indices) {
     try {
-      await dictOne(book, idx, { dict: dict2, tatoebaOk });
+      await dictOne(book, idx, { dict: dict2, tatoebaOk }, cache);
       ok++;
     } catch (e) {
       fail++;

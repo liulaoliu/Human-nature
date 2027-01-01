@@ -118,6 +118,11 @@ export async function saveLibrary(lib: VocabLibrary, base: string): Promise<stri
   return putVocabCompact(compactSentenceTexts(lib), base)
 }
 
+/** 词库保存遇到 409（baseUpdatedAt 过期）的可重试异常。 */
+export function isConflictError(e: unknown): boolean {
+  return e instanceof Error && /409 conflict/.test(e.message)
+}
+
 export interface SmartSaveResult {
   updatedAt: string
   mode: 'delta' | 'put'

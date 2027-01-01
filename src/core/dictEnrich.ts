@@ -23,6 +23,21 @@ export interface EnrichResult {
   filled: number
 }
 
+/**
+ * 这个词条是否还有词典可能补的字段（空着且没被手动锁住）。
+ * 批量管线用它跳过已经补齐/查过但词典查不到的旧词条，只把新词条和仍缺字段的词条交给
+ * `enrichWithDict`（逐条查 M-W/词典很贵）。
+ */
+export function needsDictEnrich(item: VocabItem): boolean {
+  const sources = item.fieldSources
+  return (
+    (!item.phonetic && sources?.phonetic !== 'manual') ||
+    !item.partOfSpeech ||
+    (!item.meaning && sources?.meaning !== 'manual') ||
+    (!item.definition && sources?.definition !== 'manual')
+  )
+}
+
 export function enrichWithDict(
   library: VocabLibrary,
   dict: Ecdict,
