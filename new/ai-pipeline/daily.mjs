@@ -13,7 +13,7 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSy
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_BATCH, parseAdvanceBlocks } from './pure.mjs';
+import { DEFAULT_BATCH, parseAdvanceBlocks, saveModeOfLine } from './pure.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
@@ -36,6 +36,21 @@ let book = rest.find((a) => !a.startsWith('--'));
 const FULL = rest.includes('--full');
 const STATUS_ONLY = rest.includes('--status');
 const LITE = FULL ? '' : '1';
+
+// P5（观测）：累计本轮 save=delta|put|none；saveMode=put 表示词库回退整库 PUT，需要告警。
+const saveStats = { delta: 0, put: 0, none: 0 };
+const putFallbacks = [];
+function trackSaveMode(mode, label) {
+  if (mode !== 'delta' && mode !== 'put' && mode !== 'none') return;
+  saveStats[mode]++;
+  if (mode === 'put') {
+    putFallbacks.push(label);
+    console.error(`[vocab] ⚠️ ${label} 保存回退整库 PUT（saveMode=put）；查 [vocab] delta null / delta rejected`);
+  }
+}
+function trackSaveLines(lines, label) {
+  for (const line of lines || []) trackSaveMode(saveModeOfLine(line), label);
+}
 
 // 不带书名：从 new/reading-progress/book-queue.json 取下一本（处理中 → 已导入待处理 → 待导入并自动导入）
 function pickNextBook() {
@@ -342,10 +357,12 @@ if (q0.sentences >= QUOTA) {
       if (st?.stages?.dict) {
         const d = st.stages.dict;
         console.log(`[dict] ${pad(a.index)} picked=${d.picked ?? '?'} fresh=${d.fresh ?? '?'} committed=${d.committed ?? '?'} save=${d.saveMode ?? '?'}`);
+        trackSaveMode(d.saveMode, `dict ${pad(a.index)}`);
       } else {
         console.log(`[dict] ${pad(a.index)} 批量中未完成，改单篇重试 …`);
         const d = runDict(a.index);
         console.log(`[dict] ${pad(a.index)} picked=${d.picked ?? '?'} fresh=${d.fresh ?? '?'} committed=${d.committed ?? '?'} save=${d.saveMode ?? '?'}`);
+        trackSaveMode(d.saveMode, `dict ${pad(a.index)}`);
       }
     }
   }
@@ -401,6 +418,7 @@ for (let pos = 0; pos < ordered.length; pos++) {
     const res = byIdx.get(ga.index);
     if (!res) break;
     for (const l of res.lines) console.log('  ' + l);
+    trackSaveLines(res.lines, `advance ${pad(ga.index)}`);
     if (res.outcome === 'waiting') {
       console.log(`\n>>> 请按上面 PENDING 清单写 raw 到 ${wdir(ga.index)}/round-*/raw/<jobId>.txt；写完后重跑本命令即可自动 results + apply + 下一轮。`);
       waitingCount++;
@@ -423,6 +441,16 @@ for (let pos = 0; pos < ordered.length; pos++) {
 const allDone = articles.length > 0 && articles.every((a) => readState(a.index)?.stages?.done);
 const qEnd = todayProgress();
 console.log(`\n[quota] 今日（${qEnd.today}）已完成 ${qEnd.sentences}/${QUOTA} 句`);
+const saveTotal = saveStats.delta + saveStats.put + saveStats.none;
+if (saveTotal > 0) {
+  console.log(`[vocab] 保存统计：delta=${saveStats.delta} put=${saveStats.put} none=${saveStats.none}`);
+  if (saveStats.put > 0) {
+    console.error(
+      `[vocab] ⚠️ 整库 PUT 回退告警：本轮 ${saveStats.put} 次 saveMode=put（${[...new Set(putFallbacks)].join(', ')}）；` +
+        `请查对应 advance.log.txt / dict-batch.log.txt 里的 [vocab] delta null / delta rejected 与 WARN saveMode=put`,
+    );
+  }
+}
 if (allDone) {
   for (const ms of [['new/ai-pipeline/book-queue.mjs'], ['new/ai-pipeline/progress.mjs'], ['new/ai-pipeline/qa.mjs', book], ['new/ai-pipeline/epub-progress.mjs'], ['new/ai-pipeline/export-pack.mjs', book]]) {
     const show = ms[0].endsWith('book-queue.mjs');

@@ -93,6 +93,26 @@ export function parseAdvanceBlocks(stdout = '') {
   return blocks
 }
 
+// Extract `save=delta|put|none` from a stage log line (APPLIED / dict done / daily [dict]).
+export function saveModeOfLine(line = '') {
+  const m = String(line ?? '').match(/(?:^|\s)save=(delta|put|none)(?![A-Za-z0-9_-])/)
+  return m ? m[1] : null
+}
+
+// Count save modes across lines; used by daily to alert when vocab fell back to full PUT.
+export function tallySaveModes(lines = [], initial = { delta: 0, put: 0, none: 0 }) {
+  const out = {
+    delta: Number(initial.delta ?? 0) || 0,
+    put: Number(initial.put ?? 0) || 0,
+    none: Number(initial.none ?? 0) || 0,
+  }
+  for (const line of lines) {
+    const mode = saveModeOfLine(line)
+    if (mode) out[mode]++
+  }
+  return out
+}
+
 export function extractAutoVocabTable(raw, { maxWords = MAX_AUTO_WORDS, normWord = (w) => w } = {}) {
   const tableLines = String(raw ?? '')
     .split(/\r?\n/)

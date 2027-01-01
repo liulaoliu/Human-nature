@@ -1677,7 +1677,9 @@ async function saveLibrarySmart(prev, next, base, opts = {}) {
     throw e;
   }
   libraryCache = { lib: next, compact: fallbackCompact, base: updatedAt };
-  console.error(`[vocab] full PUT saved ${Date.now() - t0}ms`);
+  console.error(
+    `[vocab] WARN saveMode=put \u6574\u5E93 PUT \u56DE\u9000 ${Date.now() - t0}ms\uFF08\u67E5\u4E0A\u9762\u7684 [vocab] delta null / delta rejected\uFF09`
+  );
   return { updatedAt, mode: "put", compact: fallbackCompact };
 }
 async function backupVocab(lib, book) {

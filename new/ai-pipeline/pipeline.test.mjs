@@ -13,6 +13,8 @@ import {
   extractAutoVocabTable,
   pickNextQueueEntry,
   parseAdvanceBlocks,
+  saveModeOfLine,
+  tallySaveModes,
 } from './pure.mjs'
 
 test('roundSentenceLimit: default, override, invalid', () => {
@@ -130,6 +132,22 @@ test('parseAdvanceBlocks: splits multi-article blocks and marks crash-truncated 
   assert.equal(blocks[2].complete, false)
   assert.equal(blocks[2].outcome, null)
   assert.deepEqual(parseAdvanceBlocks('JOBS round=1\nPENDING round=1'), [])
+})
+
+test('saveModeOfLine/tallySaveModes: detects PUT fallbacks across APPLIED and dict lines', () => {
+  const lines = [
+    'APPLIED round=1 ok=5 fail=0 save=delta translated=20 lemmaFix=0',
+    '  done book-001: picked=10 fresh=2 committed=2 filled=1 tatoeba=1 pairs=0 conf=1 items=12 save=put (321ms)',
+    'APPLIED round=2 ok=1 fail=0 save=none translated=21 lemmaFix=0',
+    '[dict] 007 picked=1 fresh=0 committed=0 save=put',
+    'PENDING round=3 total=1 pending=1',
+    'save=delta-not-a-mode',
+  ]
+  assert.equal(saveModeOfLine(lines[0]), 'delta')
+  assert.equal(saveModeOfLine(lines[1]), 'put')
+  assert.equal(saveModeOfLine(lines[5]), null)
+  const stats = tallySaveModes(lines, { delta: 1, put: 0, none: 0 })
+  assert.deepEqual(stats, { delta: 2, put: 2, none: 1 })
 })
 
 test('pickNextQueueEntry: next unfinished after current, skip completed/missing/current', () => {

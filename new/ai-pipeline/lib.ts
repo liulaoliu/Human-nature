@@ -335,7 +335,9 @@ export async function saveLibrarySmart(
     throw e
   }
   libraryCache = { lib: next, compact: fallbackCompact, base: updatedAt }
-  console.error(`[vocab] full PUT saved ${Date.now() - t0}ms`)
+  console.error(
+    `[vocab] WARN saveMode=put 整库 PUT 回退 ${Date.now() - t0}ms（查上面的 [vocab] delta null / delta rejected）`,
+  )
   return { updatedAt, mode: 'put', compact: fallbackCompact }
 }
 
