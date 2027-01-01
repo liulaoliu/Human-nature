@@ -3,7 +3,6 @@
 // Exports `applyRound` (used by stage-advance.ts to do results→apply→next-jobs in ONE process).
 // Usage: BOOK=elements-of-style IDX=1 ROUND=1 node_modules/.bin/vite-node new/ai-pipeline/stage-apply.ts
 import path from 'node:path'
-import { mkdir, rm, stat } from 'node:fs/promises'
 import {
   WORK_DIR,
   articleIdOf,
@@ -18,6 +17,7 @@ import {
   saveState,
   writeJson,
 } from './lib'
+import { acquireLock, releaseLock } from './lock'
 import { createApplyTaskResult } from '../../src/reader/apply/createApplyTaskResult'
 import type { ApplyTaskFn, ApplyTaskParams } from '../../src/reader/apply/types'
 import { applyAiResults } from '../../src/core/aiApplyResult'
@@ -35,31 +35,6 @@ function itemsFromWords(sentences: any[], words: string[], via: string): any[] {
     )
     return { word: w, sentence: hit ? hit.text : '', sentenceId: hit ? hit.id : null, via }
   })
-}
-
-async function acquireLock(dir: string, timeoutMs = 30 * 60 * 1000): Promise<void> {
-  const t0 = Date.now()
-  for (;;) {
-    try {
-      await mkdir(dir)
-      return
-    } catch (e: any) {
-      if (e?.code !== 'EEXIST') throw e
-      try {
-        const st = await stat(dir)
-        if (Date.now() - st.mtimeMs > 10 * 60 * 1000) {
-          await rm(dir, { recursive: true, force: true })
-          continue
-        }
-      } catch {}
-      if (Date.now() - t0 > timeoutMs) throw new Error('apply lock timeout: ' + dir)
-      await new Promise((r) => setTimeout(r, 1500 + Math.floor(Math.random() * 1500)))
-    }
-  }
-}
-
-async function releaseLock(dir: string): Promise<void> {
-  await rm(dir, { recursive: true, force: true })
 }
 
 export async function applyRound(book: string, idx: number, round: number): Promise<any> {

@@ -3,7 +3,6 @@
 // Optional: IDX=1,2,3 (comma separated) to limit the list.
 import path from 'node:path'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { mkdir, rm, stat } from 'node:fs/promises'
 import {
   API,
   WORK_DIR,
@@ -18,6 +17,7 @@ import {
   saveLibrarySmart,
   saveState,
 } from './lib'
+import { acquireLock, releaseLock } from './lock'
 import { dictionary, mwldLookupWord } from '../../src/adapters/dictionary'
 import { loadTatoeba, tatoebaExamples } from '../../src/adapters/tatoeba'
 import { enrichWithDict } from '../../src/core/dictEnrich'
@@ -52,30 +52,6 @@ function batchItemsFromWords(sentences: Sentence[], words: string[], via: VocabV
     )
     return { word: w, sentence: s?.text ?? '', sentenceId: s?.id ?? null, via }
   })
-}
-
-async function acquireLock(dir: string, timeoutMs = 30 * 60 * 1000): Promise<void> {
-  const t0 = Date.now()
-  for (;;) {
-    try {
-      await mkdir(dir)
-      return
-    } catch (e: any) {
-      if (e?.code !== 'EEXIST') throw e
-      try {
-        const st = await stat(dir)
-        if (Date.now() - st.mtimeMs > 10 * 60 * 1000) {
-          await rm(dir, { recursive: true, force: true })
-          continue
-        }
-      } catch {}
-      if (Date.now() - t0 > timeoutMs) throw new Error('lock timeout: ' + dir)
-      await new Promise((r) => setTimeout(r, 1500 + Math.floor(Math.random() * 1500)))
-    }
-  }
-}
-async function releaseLock(dir: string): Promise<void> {
-  await rm(dir, { recursive: true, force: true })
 }
 
 async function dictOne(book: string, idx: number, dictReady: { dict: ReturnType<typeof dictionary>; tatoebaOk: boolean }) {
