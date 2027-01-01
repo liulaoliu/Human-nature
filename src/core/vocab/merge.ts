@@ -89,6 +89,33 @@ function mergeOptionalList(a: string[] | undefined, b: string[] | undefined): st
 export const MAX_EXAMPLES = 6
 
 /**
+ * 给一批带 `word` 的行建「lemma / 词形」双索引，返回按词条取行的查找函数。
+ *
+ * 语义严格等价于逐项 `rows.find((r) => lemmaOf(r.word) === it.lemma || normalizeWord(r.word) === normalizeWord(it.word))`：
+ * 先按行序为每个键记第一条命中行，取两个键里行号更小的一条。**别改回嵌套 find**——
+ * 自动补全会一次传几千行、词库几万条，O(items × rows) 会同步堵死主线程几分钟。
+ */
+function indexRowsByMatch<T extends { word: string }>(
+  rows: T[],
+): (item: Pick<VocabItem, 'lemma' | 'word'>) => T | undefined {
+  const firstByLemma = new Map<string, { row: T; index: number }>()
+  const firstByWord = new Map<string, { row: T; index: number }>()
+  rows.forEach((row, index) => {
+    const lemma = lemmaOf(row.word)
+    if (!firstByLemma.has(lemma)) firstByLemma.set(lemma, { row, index })
+    const word = normalizeWord(row.word)
+    if (!firstByWord.has(word)) firstByWord.set(word, { row, index })
+  })
+  return (item) => {
+    const byLemma = firstByLemma.get(item.lemma)
+    const byWord = firstByWord.get(normalizeWord(item.word))
+    if (!byLemma) return byWord?.row
+    if (!byWord) return byLemma.row
+    return byLemma.index <= byWord.index ? byLemma.row : byWord.row
+  }
+}
+
+/**
  * 把一批例句并入词条（按 lemma / 词形匹配）。
  *
  * - `origin`：这批例句的来源（AI 生成 / 离线例句库）。
@@ -101,10 +128,12 @@ export function applyExamples(
   now: Date = new Date(),
   origin: VocabExampleOrigin = 'ai',
 ): VocabLibrary {
+  if (!rows.length) return library
   const iso = now.toISOString()
   let changed = false
+  const findRow = indexRowsByMatch(rows)
   const items = library.items.map((it) => {
-    const row = rows.find((r) => lemmaOf(r.word) === it.lemma || normalizeWord(r.word) === normalizeWord(it.word))
+    const row = findRow(it)
     if (!row) return it
     const next = [...it.examples]
     let touched = false
@@ -157,8 +186,9 @@ export function applyPhrases(
   if (!rows.length) return library
   const iso = now.toISOString()
   let changed = false
+  const findRow = indexRowsByMatch(rows)
   const items = library.items.map((it) => {
-    const row = rows.find((r) => lemmaOf(r.word) === it.lemma || normalizeWord(r.word) === normalizeWord(it.word))
+    const row = findRow(it)
     if (!row) return it
     const usedKeys = new Set(it.usage.map((u) => normalizeWord(u)))
     const phrases = mergeUnique(
@@ -256,8 +286,9 @@ export function applyGrammarMarks(
   if (!rows.length) return library
   const iso = now.toISOString()
   let changed = false
+  const findRow = indexRowsByMatch(rows)
   const items = library.items.map((it) => {
-    const row = rows.find((r) => lemmaOf(r.word) === it.lemma || normalizeWord(r.word) === normalizeWord(it.word))
+    const row = findRow(it)
     if (!row) return it
     const marks = mergeUnique(it.grammarMarks ?? [], marksForPos(row.marks, it.partOfSpeech))
     // 已标注过且没有新增 → 不动（避免无意义地刷新 updatedAt）

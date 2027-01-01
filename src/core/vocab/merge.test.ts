@@ -114,6 +114,44 @@ describe('applyExamples', () => {
     expect(ex?.translation).toBe('阿尔及利亚需要降低其脆弱性。')
     expect(needsAiExamples(lib.items[0])).toBe(false)
   })
+
+  it('多行同时命中时取 rows 中靠前那条（lemma / 词形交叉命中也不乱序）', () => {
+    const make = () => ({ schemaVersion: 1, items: [item({ id: 'vocab:color', word: 'colour', lemma: 'color' })] })
+    const wordFirst = applyExamples(make(), [
+      { word: 'colour', examples: [{ text: 'Word form row.' }] },
+      { word: 'color', examples: [{ text: 'Lemma row.' }] },
+    ])
+    expect(wordFirst.items[0].examples.map((e) => e.text)).toEqual(['Word form row.'])
+    const lemmaFirst = applyExamples(make(), [
+      { word: 'color', examples: [{ text: 'Lemma row.' }] },
+      { word: 'colour', examples: [{ text: 'Word form row.' }] },
+    ])
+    expect(lemmaFirst.items[0].examples.map((e) => e.text)).toEqual(['Lemma row.'])
+  })
+
+  it('大词库 × 大批量例句走索引匹配（3000 × 3000 不能退化成嵌套扫描）', () => {
+    const tag = (n: number) => {
+      let s = ''
+      let x = n
+      do {
+        s = String.fromCharCode(97 + (x % 26)) + s
+        x = Math.floor(x / 26)
+      } while (x > 0)
+      return s
+    }
+    const words = Array.from({ length: 3000 }, (_, i) => `term${tag(i)}`)
+    const unmatched = item({ id: 'vocab:zzzz', word: 'zzzz', lemma: 'zzzz' })
+    const lib = {
+      schemaVersion: 1,
+      items: [...words.map((w) => item({ id: `vocab:${w}`, word: w, lemma: w })), unmatched],
+    }
+    const rows = words.map((w, i) => ({ word: w, examples: [{ text: `Example ${i}.` }] }))
+    const next = applyExamples(lib, rows, NOW, 'tatoeba')
+    expect(next.items).toHaveLength(words.length + 1)
+    expect(next.items[0].examples.map((e) => e.text)).toEqual(['Example 0.'])
+    expect(next.items[words.length - 1].examples.map((e) => e.text)).toEqual([`Example ${words.length - 1}.`])
+    expect(next.items[words.length]).toBe(unmatched)
+  })
 })
 
 describe('applyPhrases', () => {
@@ -144,6 +182,18 @@ describe('applyPhrases', () => {
     expect(lib.items[0].phrases).toEqual([])
     expect(lib.items[0].idioms).toEqual([])
   })
+  it('多行同时命中时只取 rows 中靠前那条', () => {
+    const lib0 = { schemaVersion: 1, items: [item({ id: 'vocab:color', word: 'colour', lemma: 'color' })] }
+    const lib = applyPhrases(
+      lib0,
+      [
+        { word: 'color', phrases: ['first row'], idioms: [] },
+        { word: 'colour', phrases: ['second row'], idioms: [] },
+      ],
+      NOW,
+    )
+    expect(lib.items[0].phrases).toEqual(['first row'])
+  })
 })
 
 describe('applyGrammarMarks / isMarkablePos', () => {
@@ -167,6 +217,18 @@ describe('applyGrammarMarks / isMarkablePos', () => {
     expect(lib.items[0].grammarMarks).toBeUndefined()
     lib = applyGrammarMarks(lib, [{ word: 'mrs', marks: [] }], NOW)
     expect(lib.items[0].grammarMarks).toEqual([])
+  })
+  it('多行同时命中时只取 rows 中靠前那条', () => {
+    const lib0 = { schemaVersion: 1, items: [item({ id: 'vocab:color', word: 'colour', lemma: 'color', partOfSpeech: 'n.' })] }
+    const lib = applyGrammarMarks(
+      lib0,
+      [
+        { word: 'color', marks: ['可数'] },
+        { word: 'colour', marks: ['不可数'] },
+      ],
+      NOW,
+    )
+    expect(lib.items[0].grammarMarks).toEqual(['可数'])
   })
   it('isMarkablePos 认名词/动词/形容词，不认介词/代词/数词', () => {
     expect(isMarkablePos('n.')).toBe(true)

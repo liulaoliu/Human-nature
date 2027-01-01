@@ -1131,3 +1131,16 @@ npm run gates                 # 全量收尾门禁（提交前 / CI 必跑）
     迁移测试用 `gzipSync(...)` 写入，并保留真实迁移备份副本演练过（15,936 items / 19,488 entries /
     5,033 sentenceTexts / 25 tombstones，约 3.2 秒）。
 
+97. **批量匹配别在 items × rows 里嵌套 `find`（启动主线程卡死数分钟）**（2027-01-01）。
+    现象：打开 `/reader/a/...` 后底部一直停在「已合并本机与服务端的词库改动，正在写回服务端」，
+    所有按键/点击无响应，Chrome 提示页面无响应、F12 打不开，但任务管理器里 CPU 占用不高
+    （单个同步长任务堵住主线程）。根因：`src/core/vocab/merge.ts` 的 `applyExamples` 对每个 item
+    执行 `rows.find((r) => lemmaOf(r.word) === it.lemma || normalizeWord(r.word) === normalizeWord(it.word))`；
+    自动补全（`useLibraryAutoFill` → `autoFillLibrary`）在离线 Tatoeba 就绪后一次传入 3,660 行
+    （查了 14,695 次），词库涨到 26,350 条后是 O(items × rows) 且每次比较都做正则归一化。
+    真实 SQLite 数据实测 500 条耗时 6,023ms，推算全量约 317 秒（~5.3 分钟）；小样本单测暴露不了。
+    规矩：批量按 lemma / 词形匹配多行时先在 `indexRowsByMatch` 建双 Map（每个键只记行序第一条），
+    再按两条候选里行号更小者取行——严格保持原 `rows.find`「第一条命中优先」语义
+    （`applyExamples` / `applyPhrases` / `applyGrammarMarks` 共用）；回归测试用 3000×3000 钉住复杂度。
+    修后实测：500 条 15ms（含建索引），真实 26,350 条全量 `autoFillLibrary` 约 106ms。
+
