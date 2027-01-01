@@ -268,7 +268,8 @@ async function main() {
   console.log('APPLY', JSON.stringify(log, null, 1))
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))) {
+const __selfPath = new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
+if (path.basename(__selfPath) === 'stage-apply.ts' && process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__selfPath)) {
   main().catch((e) => {
     console.error('STAGE-APPLY FAILED', e)
     process.exitCode = 1

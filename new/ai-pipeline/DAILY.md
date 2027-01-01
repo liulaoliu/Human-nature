@@ -34,6 +34,7 @@ AI agent 照下面执行。书名、是否做完、下一本是哪本，全部�
      - **P2 备份**：每书一份 gzip 基线 `backup/vocab-baseline-<book>.json.gz`（取最早的旧快照压缩生成；`cleanup-backups.mjs` 负责收敛并删除重复整库快照；每篇原文 `doc-*.before-pipeline.json` 保留）。`backup/` 已从 18GB 降到 23MB。
      - **P3 单进程**：`stage-advance.ts` 串起 results/apply/下一轮 jobs；`stage-jobs.ts` 导出 `buildJobsRound`；`stage-apply.ts` 导出 `applyRound`。
      - **P4**：translate/language 每块从 6 句合并为 12 句（`mergeSentenceJobs`，id 形如 `<首块id>-p1/p2`）；非正文标题后置；round-2 语境 `lookup` **保留**；`language` 仍覆盖全部句子。
+     - **P6 预打包直跑**（2027-01-01）：`build-bundles.mjs` 用 esbuild 把 `stage-advance.ts`、`stage-dict-batch.ts` 打成 `dist/*.mjs` 单文件，`daily.mjs` 改由 `node` 直接跑（源文件更新时自动重建，失败回退 vite-node）；vite-node 启动开销 ~10s → ~0.14s（daily 一次 pending 检查 2.3s，一轮 apply+下一轮 jobs 7.7s）。
    - 也可指定某一本：`node new/ai-pipeline/daily.mjs <book-key>`。
 
 2. **看它打印的 `>>> 需要 AI 作答`**（或 `--status`）：

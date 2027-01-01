@@ -9,7 +9,7 @@
 //   调 stage-advance.ts（一个进程里完成 results→apply→下一轮 jobs→done）
 //   遇到 raw 未写齐的轮次就停下并打印待作答清单（这一步需要 AI agent 按 prompt 写答案）。
 // P1 增量保存 / P2 每书一份 gzip 备份 / P3 单进程推进 / P4 12 句合并 / P5 句数配额，均在 new/ai-pipeline 内，不改 src/server。
-import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -126,6 +126,35 @@ function runVite(script, env, logPath) {
   return { status: r.status, out, tail: out.split(/\r?\n/).slice(-25).join('\n') };
 }
 
+function runNode(script, env, logPath) {
+  const r = spawnSync(process.execPath, [script], {
+    cwd: ROOT, env: { ...process.env, ...env }, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60 * 1000,
+  });
+  const out = (r.stdout || '') + (r.stderr || '');
+  try { writeFileSync(logPath, out); } catch {}
+  return { status: r.status, out, tail: out.split(/\r?\n/).slice(-25).join('\n') };
+}
+
+// P6：预打包入口（esbuild → 单文件 ESM）用 node 直跑，省掉每次 vite-node ~10s 的启动/转译开销。
+// 源文件比 bundle 新时自动重建（需要 node_modules/esbuild）。
+const BUNDLE_ADVANCE = join('new/ai-pipeline/dist/stage-advance.mjs');
+const BUNDLE_DICT = join('new/ai-pipeline/dist/stage-dict-batch.mjs');
+function ensureBundles() {
+  let need = !existsSync(BUNDLE_ADVANCE) || !existsSync(BUNDLE_DICT);
+  if (!need) {
+    try {
+      const bt = statSync(BUNDLE_ADVANCE).mtimeMs;
+      for (const s of ['lib.ts', 'lock.ts', 'stage-advance.ts', 'stage-apply.ts', 'stage-jobs.ts', 'stage-dict.ts', 'stage-dict-batch.ts']) {
+        if (statSync(join('new/ai-pipeline', s)).mtimeMs > bt) { need = true; break; }
+      }
+    } catch { need = true; }
+  }
+  if (!need) return;
+  const r = spawnSync(process.execPath, ['new/ai-pipeline/build-bundles.mjs'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  if (r.status !== 0) console.error('[bundle] 重建失败，将回退 vite-node：\n' + ((r.stderr || r.stdout || '').split(/\r?\n/).slice(-4).join('\n')));
+}
+ensureBundles();
+
 function runDict(idx) {
   const wd = wdir(idx); mkdirSync(wd, { recursive: true });
   for (let attempt = 1; attempt <= 5; attempt++) {
@@ -147,8 +176,11 @@ function keepLine(l) {
 // P3：单进程做完整条链（results→apply→下轮 jobs→done），直到需要 AI 作答 / 完成 / 失败。
 function runAdvance(idx) {
   const wd = wdir(idx);
+  const useBundle = existsSync(BUNDLE_ADVANCE);
   for (let attempt = 1; attempt <= 5; attempt++) {
-    const r = runVite('new/ai-pipeline/stage-advance.ts', { BOOK: book, IDX: String(idx), LITE }, join(wd, 'advance.log.txt'));
+    const r = useBundle
+      ? runNode(BUNDLE_ADVANCE, { BOOK: book, IDX: String(idx), LITE }, join(wd, 'advance.log.txt'))
+      : runVite('new/ai-pipeline/stage-advance.ts', { BOOK: book, IDX: String(idx), LITE }, join(wd, 'advance.log.txt'));
     const lines = r.out.split(/\r?\n/).map(keepLine).filter(Boolean);
     const conflict = /409|conflict/i.test(r.out);
     const st = readState(idx);
@@ -223,7 +255,8 @@ if (q0.sentences >= QUOTA) {
     console.log(`[dict] 批量离线一键处理 ${missing.length} 篇（单进程，词典只加载一次）…`);
     const logPath = join('new/ai-pipeline/work', book, 'dict-batch.log.txt');
     mkdirSync(dirname(logPath), { recursive: true });
-    const r = spawnSync(process.execPath, ['node_modules/vite-node/vite-node.mjs', 'new/ai-pipeline/stage-dict-batch.ts'], {
+    const useBundle = existsSync(BUNDLE_DICT);
+    const r = spawnSync(process.execPath, useBundle ? [BUNDLE_DICT] : ['node_modules/vite-node/vite-node.mjs', 'new/ai-pipeline/stage-dict-batch.ts'], {
       cwd: ROOT,
       env: { ...process.env, BOOK: book },
       encoding: 'utf8',

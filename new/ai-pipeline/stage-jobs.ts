@@ -215,7 +215,8 @@ async function main() {
   )
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))) {
+const __selfPath = new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
+if (path.basename(__selfPath) === 'stage-jobs.ts' && process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__selfPath)) {
   main().catch((e) => {
     console.error('STAGE-JOBS FAILED', e)
     process.exitCode = 1
