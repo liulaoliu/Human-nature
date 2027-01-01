@@ -12,6 +12,7 @@ import {
   buildAutoVocabPrompt,
   extractAutoVocabTable,
   pickNextQueueEntry,
+  parseAdvanceBlocks,
 } from './pure.mjs'
 
 test('roundSentenceLimit: default, override, invalid', () => {
@@ -99,6 +100,36 @@ test('extractAutoVocabTable: ignores non-word first columns and junk lines', () 
   assert.equal(lines, 3)
   assert.deepEqual(words.split('\n'), ['mitigate', 'exacerbate'])
   assert.match(table.split('\n')[1], /^--- \|/)
+})
+
+test('parseAdvanceBlocks: splits multi-article blocks and marks crash-truncated tails', () => {
+  const out = [
+    '@@ADVANCE_BEGIN 7',
+    'JOBS round=1 total=2',
+    'PENDING round=1 total=2 pending=2',
+    'ADVANCE waiting',
+    '@@ADVANCE_END 7 waiting',
+    '@@ADVANCE_BEGIN 8',
+    'APPLIED round=1 ok=2 fail=0 save=delta translated=10',
+    'DONE',
+    'ADVANCE done',
+    '@@ADVANCE_END 8 done',
+    '@@ADVANCE_BEGIN 9',
+    'PENDING round=1',
+    '',
+  ].join('\n')
+  const blocks = parseAdvanceBlocks(out)
+  assert.equal(blocks.length, 3)
+  assert.equal(blocks[0].idx, 7)
+  assert.equal(blocks[0].outcome, 'waiting')
+  assert.equal(blocks[0].complete, true)
+  assert.ok(blocks[0].lines.some((l) => l.startsWith('PENDING')))
+  assert.equal(blocks[1].idx, 8)
+  assert.equal(blocks[1].outcome, 'done')
+  assert.equal(blocks[2].idx, 9)
+  assert.equal(blocks[2].complete, false)
+  assert.equal(blocks[2].outcome, null)
+  assert.deepEqual(parseAdvanceBlocks('JOBS round=1\nPENDING round=1'), [])
 })
 
 test('pickNextQueueEntry: next unfinished after current, skip completed/missing/current', () => {

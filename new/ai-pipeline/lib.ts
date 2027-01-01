@@ -92,14 +92,30 @@ export interface LoadedLibrary {
   base: string
 }
 
+/**
+ * 进程内词库缓存：同一进程（例如批量 apply 多篇 / 多轮 advance）只在 `/vocab/meta`
+ * 的 updatedAt 与缓存一致时复用，不重复 GET 45MB 整库；服务端被其它进程改过就回退全量 GET。
+ * 保存成功后由 saveLibrarySmart 更新到最新更新后的词库与基线。
+ */
+let libraryCache: LoadedLibrary | null = null
+
+export function clearLibraryCache(): void {
+  libraryCache = null
+}
+
 export async function loadLibrary(): Promise<LoadedLibrary> {
+  if (libraryCache) {
+    const meta = await http(`${API}/vocab/meta`)
+    if (meta.ok && String(meta.body?.updatedAt ?? '') === libraryCache.base) return libraryCache
+  }
   const r = await http(`${API}/vocab`)
   if (!r.ok) throw new Error(`GET /vocab failed ${r.status} ${r.text.slice(0, 200)}`)
   const raw = r.body?.value
   if (!raw) throw new Error('GET /vocab: empty value')
   const compact = typeof raw === 'string' ? (JSON.parse(raw) as VocabLibrary) : (raw as VocabLibrary)
   const lib = hydrateSentenceTexts(compact)
-  return { lib, compact, base: String(r.body?.updatedAt ?? '') }
+  libraryCache = { lib, compact, base: String(r.body?.updatedAt ?? '') }
+  return libraryCache
 }
 
 async function putVocabCompact(compact: VocabLibrary, base: string): Promise<string> {
@@ -296,10 +312,12 @@ export async function saveLibrarySmart(
       body: JSON.stringify({ ...delta, baseUpdatedAt: base }),
     })
     if (r.status === 409) {
+      libraryCache = null
       throw new Error(`PATCH /vocab/delta 409 conflict (base=${base}); re-read and retry`)
     }
     if (r.ok) {
       const updatedAt = String(r.body?.updatedAt ?? base)
+      libraryCache = { lib: next, compact: nextCompact, base: updatedAt }
       console.error(
         `[vocab] delta saved changes=${countVocabDeltaChanges(delta)} items+${delta.upserts.length}/-${delta.removes.length} ${Date.now() - t0}ms`,
       )
@@ -309,7 +327,14 @@ export async function saveLibrarySmart(
   }
   // 回退整库 PUT 时不能复用 canonicalize 重排后的 nextCompact：服务端存的是 next 自己的顺序。
   const fallbackCompact = compactSentenceTexts(next)
-  const updatedAt = await putVocabCompact(fallbackCompact, base)
+  let updatedAt: string
+  try {
+    updatedAt = await putVocabCompact(fallbackCompact, base)
+  } catch (e) {
+    libraryCache = null
+    throw e
+  }
+  libraryCache = { lib: next, compact: fallbackCompact, base: updatedAt }
   console.error(`[vocab] full PUT saved ${Date.now() - t0}ms`)
   return { updatedAt, mode: 'put', compact: fallbackCompact }
 }

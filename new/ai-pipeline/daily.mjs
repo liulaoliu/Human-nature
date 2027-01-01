@@ -13,7 +13,7 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSy
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_BATCH } from './pure.mjs';
+import { DEFAULT_BATCH, parseAdvanceBlocks } from './pure.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
@@ -199,6 +199,49 @@ function runAdvance(idx) {
   throw new Error(`[advance ${pad(idx)}] 失败，看 ${wdir(idx)}/advance.log.txt`);
 }
 
+// P3 批量：多篇合并到一个 stage-advance 进程，进程内词库缓存（/vocab/meta 校验）跨篇复用，
+// 避免每篇都 GET /vocab 全量。单篇仍走原 runAdvance（无标记输出 / 原重试逻辑不变）。
+function runAdvanceGroup(indices) {
+  if (indices.length === 1) {
+    const idx = indices[0];
+    return [{ idx, ...runAdvance(idx) }];
+  }
+  const useBundle = existsSync(BUNDLE_ADVANCE);
+  const logPath = join('new/ai-pipeline/work', book, 'advance-batch.log.txt');
+  mkdirSync(dirname(logPath), { recursive: true });
+  const env = { BOOK: book, IDX: indices.join(','), LITE };
+  const r = useBundle
+    ? runNode(BUNDLE_ADVANCE, env, logPath)
+    : runVite('new/ai-pipeline/stage-advance.ts', env, logPath);
+  const byIdx = new Map(parseAdvanceBlocks(r.out).map((b) => [b.idx, b]));
+  const results = [];
+  for (let i = 0; i < indices.length; i++) {
+    const idx = indices[i];
+    const block = byIdx.get(idx);
+    if (!block || !block.complete) {
+      // 进程中断/抛错：已完成块照常处理，当前及剩余篇回退单篇 runAdvance（保留 409/崩溃重试）。
+      for (let j = i; j < indices.length; j++) {
+        const restIdx = indices[j];
+        results.push({ idx: restIdx, ...runAdvance(restIdx) });
+      }
+      break;
+    }
+    const wd = wdir(idx);
+    mkdirSync(wd, { recursive: true });
+    try { writeFileSync(join(wd, 'advance.log.txt'), block.lines.join('\n')); } catch {}
+    const lines = block.lines.map(keepLine).filter(Boolean);
+    const st = readState(idx);
+    const conflict = /409|conflict/i.test(block.lines.join('\n'));
+    let outcome = block.outcome === 'done' ? 'done' : block.outcome === 'failed' ? 'failed' : 'waiting';
+    if (st?.stages?.done) outcome = 'done';
+    else if (lines.some((l) => /^ADVANCE failed/.test(l))) outcome = 'failed';
+    else if (lines.some((l) => /^PENDING/.test(l))) outcome = 'waiting';
+    results.push({ idx, outcome, lines, tail: block.lines.slice(-4).join('\n'), conflict });
+    if (outcome === 'failed') break;
+  }
+  return results;
+}
+
 // ---- 每日句子配额（P5 部分进度口径）----
 // 优先用 state.stages.progress（每轮 apply 记录：day / base / translated）：
 //   今日增量 = max(0, translated - base)，day 变化时 stage-apply 会以昨日 translated 作为新 base。
@@ -315,34 +358,65 @@ const ordered = orderArticles(articles);
 let stop = false;
 let waitingCount = 0;
 let plannedSentences = 0;
-for (const a of ordered) {
+const consumed = new Set();
+for (let pos = 0; pos < ordered.length; pos++) {
   if (stop) break;
+  const a = ordered[pos];
+  if (consumed.has(a.index)) continue;
   const q = todayProgress();
   if (q.sentences + plannedSentences >= QUOTA) {
     console.log(`\n[quota] 今日配额已满：已完成 ${q.sentences}/${QUOTA} 句（${q.today}），今天到此为止，明天继续。`);
     stop = true;
     break;
   }
-  const idx = a.index;
-  const st0 = readState(idx);
+  const st0 = readState(a.index);
   if (st0?.stages?.done) continue;
-  console.log(`[advance] ${pad(idx)} 《${a.title || st0?.title || ''}》${isDeferred(a) ? '（非正文·后置）' : ''} sentences=${a.sentences || '?'}`);
-  const res = runAdvance(idx);
-  for (const l of res.lines) console.log('  ' + l);
-  if (res.outcome === 'waiting') {
-    console.log(`\n>>> 请按上面 PENDING 清单写 raw 到 ${wdir(idx)}/round-*/raw/<jobId>.txt；写完后重跑本命令即可自动 results + apply + 下一轮。`);
-    waitingCount++;
-    plannedSentences += Number(a.sentences || 0);
-    if (waitingCount >= BATCH) { stop = true; break; }
-    if (q.sentences + plannedSentences >= QUOTA) { stop = true; break; }
-    continue;
+
+  // 组批：当前篇必选（同原逻辑，单篇可超配额收尾）；后续篇需不超今日剩余配额，
+  // 且组大小不超过剩余待作答批次（全 waiting 时不超过 --batch，不改变原有批次语义）。
+  const group = [a];
+  consumed.add(a.index);
+  const remainingQuota = Math.max(0, QUOTA - (q.sentences + plannedSentences));
+  const maxGroup = Math.max(1, BATCH - waitingCount);
+  let groupSum = Number(a.sentences || 0);
+  for (let j = pos + 1; j < ordered.length && group.length < maxGroup; j++) {
+    const b = ordered[j];
+    if (consumed.has(b.index)) continue;
+    const stb = readState(b.index);
+    if (stb?.stages?.done) continue;
+    const bs = Number(b.sentences || 0);
+    if (groupSum + bs > remainingQuota) break;
+    group.push(b);
+    consumed.add(b.index);
+    groupSum += bs;
   }
-  if (res.outcome === 'failed') {
-    console.error(`✗ ${pad(idx)} 推进失败（见 ${wdir(idx)}/advance.log.txt）；先修 raw/看日志，不要直接继续下一轮。`);
-    stop = true;
-    break;
+
+  for (const ga of group) {
+    const stg = readState(ga.index);
+    console.log(`[advance] ${pad(ga.index)} 《${ga.title || stg?.title || ''}》${isDeferred(ga) ? '（非正文·后置）' : ''} sentences=${ga.sentences || '?'}`);
   }
-  if (res.outcome === 'done') console.log(`✔ ${pad(idx)} ${a.title || ''} 完成`);
+  const results = runAdvanceGroup(group.map((x) => x.index));
+  const byIdx = new Map(results.map((r) => [r.idx, r]));
+  for (const ga of group) {
+    const res = byIdx.get(ga.index);
+    if (!res) break;
+    for (const l of res.lines) console.log('  ' + l);
+    if (res.outcome === 'waiting') {
+      console.log(`\n>>> 请按上面 PENDING 清单写 raw 到 ${wdir(ga.index)}/round-*/raw/<jobId>.txt；写完后重跑本命令即可自动 results + apply + 下一轮。`);
+      waitingCount++;
+      plannedSentences += Number(ga.sentences || 0);
+      if (waitingCount >= BATCH) { stop = true; break; }
+      const qNow = todayProgress();
+      if (qNow.sentences + plannedSentences >= QUOTA) { stop = true; break; }
+      continue;
+    }
+    if (res.outcome === 'failed') {
+      console.error(`✗ ${pad(ga.index)} 推进失败（见 ${wdir(ga.index)}/advance.log.txt）；先修 raw/看日志，不要直接继续下一轮。`);
+      stop = true;
+      break;
+    }
+    if (res.outcome === 'done') console.log(`✔ ${pad(ga.index)} ${ga.title || ''} 完成`);
+  }
 }
 
 // 3) 全部完成后刷新进度、QA 与书间共享包（不比体检更慢：只在整本完成时跑一次）

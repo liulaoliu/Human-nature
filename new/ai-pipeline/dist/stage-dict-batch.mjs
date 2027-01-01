@@ -1499,14 +1499,20 @@ async function http(url, init) {
   }
   return { status: res.status, ok: res.ok, body, text };
 }
+var libraryCache = null;
 async function loadLibrary() {
+  if (libraryCache) {
+    const meta = await http(`${API}/vocab/meta`);
+    if (meta.ok && String(meta.body?.updatedAt ?? "") === libraryCache.base) return libraryCache;
+  }
   const r = await http(`${API}/vocab`);
   if (!r.ok) throw new Error(`GET /vocab failed ${r.status} ${r.text.slice(0, 200)}`);
   const raw = r.body?.value;
   if (!raw) throw new Error("GET /vocab: empty value");
   const compact = typeof raw === "string" ? JSON.parse(raw) : raw;
   const lib = hydrateSentenceTexts(compact);
-  return { lib, compact, base: String(r.body?.updatedAt ?? "") };
+  libraryCache = { lib, compact, base: String(r.body?.updatedAt ?? "") };
+  return libraryCache;
 }
 async function putVocabCompact(compact, base) {
   const body = JSON.stringify(compact);
@@ -1649,10 +1655,12 @@ async function saveLibrarySmart(prev, next, base, opts = {}) {
       body: JSON.stringify({ ...delta, baseUpdatedAt: base })
     });
     if (r.status === 409) {
+      libraryCache = null;
       throw new Error(`PATCH /vocab/delta 409 conflict (base=${base}); re-read and retry`);
     }
     if (r.ok) {
       const updatedAt2 = String(r.body?.updatedAt ?? base);
+      libraryCache = { lib: next, compact: nextCompact, base: updatedAt2 };
       console.error(
         `[vocab] delta saved changes=${countVocabDeltaChanges(delta)} items+${delta.upserts.length}/-${delta.removes.length} ${Date.now() - t0}ms`
       );
@@ -1661,7 +1669,14 @@ async function saveLibrarySmart(prev, next, base, opts = {}) {
     console.error(`[vocab] delta rejected status=${r.status}; fallback to full PUT`);
   }
   const fallbackCompact = compactSentenceTexts(next);
-  const updatedAt = await putVocabCompact(fallbackCompact, base);
+  let updatedAt;
+  try {
+    updatedAt = await putVocabCompact(fallbackCompact, base);
+  } catch (e) {
+    libraryCache = null;
+    throw e;
+  }
+  libraryCache = { lib: next, compact: fallbackCompact, base: updatedAt };
   console.error(`[vocab] full PUT saved ${Date.now() - t0}ms`);
   return { updatedAt, mode: "put", compact: fallbackCompact };
 }

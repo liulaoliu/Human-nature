@@ -1698,14 +1698,20 @@ async function http(url, init) {
   }
   return { status: res.status, ok: res.ok, body, text };
 }
+var libraryCache = null;
 async function loadLibrary() {
+  if (libraryCache) {
+    const meta = await http(`${API}/vocab/meta`);
+    if (meta.ok && String(meta.body?.updatedAt ?? "") === libraryCache.base) return libraryCache;
+  }
   const r = await http(`${API}/vocab`);
   if (!r.ok) throw new Error(`GET /vocab failed ${r.status} ${r.text.slice(0, 200)}`);
   const raw = r.body?.value;
   if (!raw) throw new Error("GET /vocab: empty value");
   const compact = typeof raw === "string" ? JSON.parse(raw) : raw;
   const lib = hydrateSentenceTexts(compact);
-  return { lib, compact, base: String(r.body?.updatedAt ?? "") };
+  libraryCache = { lib, compact, base: String(r.body?.updatedAt ?? "") };
+  return libraryCache;
 }
 async function putVocabCompact(compact, base) {
   const body = JSON.stringify(compact);
@@ -1845,10 +1851,12 @@ async function saveLibrarySmart(prev, next, base, opts = {}) {
       body: JSON.stringify({ ...delta, baseUpdatedAt: base })
     });
     if (r.status === 409) {
+      libraryCache = null;
       throw new Error(`PATCH /vocab/delta 409 conflict (base=${base}); re-read and retry`);
     }
     if (r.ok) {
       const updatedAt2 = String(r.body?.updatedAt ?? base);
+      libraryCache = { lib: next, compact: nextCompact, base: updatedAt2 };
       console.error(
         `[vocab] delta saved changes=${countVocabDeltaChanges(delta)} items+${delta.upserts.length}/-${delta.removes.length} ${Date.now() - t0}ms`
       );
@@ -1857,7 +1865,14 @@ async function saveLibrarySmart(prev, next, base, opts = {}) {
     console.error(`[vocab] delta rejected status=${r.status}; fallback to full PUT`);
   }
   const fallbackCompact = compactSentenceTexts(next);
-  const updatedAt = await putVocabCompact(fallbackCompact, base);
+  let updatedAt;
+  try {
+    updatedAt = await putVocabCompact(fallbackCompact, base);
+  } catch (e) {
+    libraryCache = null;
+    throw e;
+  }
+  libraryCache = { lib: next, compact: fallbackCompact, base: updatedAt };
   console.error(`[vocab] full PUT saved ${Date.now() - t0}ms`);
   return { updatedAt, mode: "put", compact: fallbackCompact };
 }
@@ -5490,13 +5505,10 @@ if (path4.basename(__selfPath2) === "stage-apply.ts" && process.argv[1] && path4
 function pad3(n) {
   return String(n).padStart(3, "0");
 }
-async function main3() {
-  const book = process.env.BOOK;
-  if (!book) throw new Error("BOOK env is required");
-  const idx = Number(process.env.IDX ?? "1");
-  const lite = process.env.LITE === "1";
+async function advanceOne(book, idx, lite) {
   const baseDir = path5.join(WORK_DIR, book, pad3(idx));
   let outcome = "waiting";
+  let exitCode = 0;
   for (let iter = 0; iter < 40; iter++) {
     let state = await loadState(book, idx);
     if (state.stages?.done) {
@@ -5511,7 +5523,7 @@ async function main3() {
         console.error(`\u2717 \u4E0A\u4E00\u6B21 apply \u6709 ${latest.failCount} \u6761\u5931\u8D25\uFF08round ${last}\uFF09:`);
         for (const l of (latest.lines ?? []).slice(0, 12)) console.error("   " + l);
         console.error(`\u4FEE\u597D raw \u540E\u5728 round-${last} \u76EE\u5F55\u91CD\u8DD1\u672C\u547D\u4EE4\u3002`);
-        process.exitCode = 2;
+        exitCode = 2;
         outcome = "failed";
         break;
       }
@@ -5556,7 +5568,7 @@ async function main3() {
     if (Number(log.failCount) > 0) {
       const bad = (log.lines ?? []).filter((l) => /失败|missing|缺失|没解析|无效| ×|✗/.test(l));
       console.error("APPLY failures: " + (bad.length ? bad.slice(0, 8).join(" / ") : "\u770B " + baseDir + `\\round-${round}.apply.json`));
-      process.exitCode = 2;
+      exitCode = 2;
       outcome = "failed";
       break;
     }
@@ -5568,6 +5580,25 @@ async function main3() {
   }
   if (outcome === "done") console.log("DONE");
   console.log(`ADVANCE ${outcome}`);
+  return { outcome, exitCode };
+}
+async function main3() {
+  const book = process.env.BOOK;
+  if (!book) throw new Error("BOOK env is required");
+  const idxRaw = String(process.env.IDX ?? "1").trim();
+  const indices = idxRaw.includes(",") ? idxRaw.split(",").map((s) => Number(s.trim())).filter((n) => Number.isFinite(n) && n > 0) : [Number(idxRaw || "1")];
+  if (!indices.length) throw new Error("IDX must include at least one index");
+  const lite = process.env.LITE === "1";
+  const batch = indices.length > 1;
+  let exitCode = 0;
+  for (const idx of indices) {
+    if (batch) console.log(`@@ADVANCE_BEGIN ${idx}`);
+    const res = await advanceOne(book, idx, lite);
+    if (batch) console.log(`@@ADVANCE_END ${idx} ${res.outcome}`);
+    if (res.exitCode) exitCode = res.exitCode;
+    if (res.outcome === "failed") break;
+  }
+  if (exitCode) process.exitCode = exitCode;
 }
 main3().catch((e) => {
   console.error("STAGE-ADVANCE FAILED", e);

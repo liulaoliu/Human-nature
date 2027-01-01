@@ -69,6 +69,30 @@ export function pickNextQueueEntry(entries = [], currentKey = '') {
 // Parse the combined auto_vocab raw (lookup table format). Returns the normalised
 // table (column 1 mapped through normWord), the bare word list for the app's
 // auto_vocab handler, and how many table lines were kept.
+// Parse multi-article stage-advance output (IDX=a,b,c). Single-article output has no markers
+// and yields []. Incomplete trailing blocks (process crash mid-article) have complete=false.
+export function parseAdvanceBlocks(stdout = '') {
+  const blocks = []
+  let cur = null
+  for (const line of String(stdout ?? '').split(/\r?\n/)) {
+    const begin = line.match(/^@@ADVANCE_BEGIN (\d+)\s*$/)
+    if (begin) {
+      cur = { idx: Number(begin[1]), lines: [], outcome: null, complete: false }
+      blocks.push(cur)
+      continue
+    }
+    const end = line.match(/^@@ADVANCE_END (\d+) (\S+)\s*$/)
+    if (end && cur && cur.idx === Number(end[1])) {
+      cur.outcome = end[2]
+      cur.complete = true
+      cur = null
+      continue
+    }
+    if (cur) cur.lines.push(line)
+  }
+  return blocks
+}
+
 export function extractAutoVocabTable(raw, { maxWords = MAX_AUTO_WORDS, normWord = (w) => w } = {}) {
   const tableLines = String(raw ?? '')
     .split(/\r?\n/)
