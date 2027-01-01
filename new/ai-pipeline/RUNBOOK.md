@@ -69,3 +69,12 @@ node node_modules\vite-node\vite-node.mjs new/ai-pipeline/stage-dict.ts 2>&1 | O
 - **P5 句数配额（部分进度口径）**：`stage-apply.ts` 每轮写 `state.stages.progress = {day: sv-SE 本地日期, base, translated, at}`；`translated = doc.sentences.filter(s=>s.translation).length`；若 `prevProgress.day === today` 则 `base = prevProgress.base`，否则 `base = prevProgress.translated`（昨日累计）；`daily.mjs` 的 `todayProgress()` 统计今日新增 = `max(0, translated - base)`，旧数据无 progress 时兼容 done.at 当天按 manifest 句数。`daily.mjs` 每篇开始前检查，达到配额（默认 300，`--quota=N`）即停；大篇跨日：次日 base 自动接续昨日 translated。配额统计跨书（扫全部 state），当前书全完且配额未满会自动下一本。
 - 新增脚本：`stage-advance.ts`、`stage-dict-batch.ts`（单进程 dict，词典/Tatoeba 只加载一次，兼容 saveLibrarySmart）、`export-pack.mjs`、`cleanup-backups.mjs`。其中后四个新的管线脚本用 `git add -f` 加入跟踪（`new/` 仍整目录忽略，运行数据 work/state/backup/reading-progress/reading-packs 不入库）。
 - 实测（2027-01-01 本机）：076《§ 2C》3 句 round-1 apply ok=4 fail=0 `save=delta`；round-2 lookup ok=1 fail=0 → done；单次 advance 启动约 10–12s（vite-node 导入开销），apply 增量保存 1.6s；076 全程 ~21.6s+24.7s（含下一篇 249 jobs 生成与 PENDING）。`stage-advance.ts` 单独测 008 生成 10 个 jobs（此前 6 句块约 18 个）。
+
+## 2027-01-01 再优化（P7：自动标词+释义合并，lite 单轮完成）
+
+- 动机：lite 模式下每篇都要走 round-1（auto_vocab + translate + language）→ apply → round-2（1–2 个 lookup）→ apply，多一轮就是多一次 daily 调用 + 一次模型回合。改为 **auto_vocab 直接产出 lookup 表**，round-2 不再出现。
+- `stage-jobs.ts`：lite 模式 `allJobs.filter((j) => LITE_TASKS.has(j.task) && j.task !== 'lookup')` 过滤掉 lookup；`auto_vocab` 任务 prompt 改为「自动标词+释义（cet6）」：从文章挑 20–40 个 CET-6 以上生词，每行 7 列 `word | /IPA/ | pos | Chinese meaning | 原文语境 — 中文 | 英文例句 — 中文翻译 | English definition`。
+- `stage-apply.ts`：`resultsFile.results` 里 task 为 `auto_vocab` 且 raw 含 `|` 时，抽取每行第一列拼成纯单词列表喂给 app 的 `auto_vocab` handler（经 `applyAutoVocab` → `commitBatchItems` → `markWord` 直接入生词本；离线词典仍参与 CET-6 以内过滤），同时把整表 raw 交给 app 的 `lookup` handler 逐条填 IPA/词性/中文/语境/例句/释义；报告行以 `[auto_vocab→lookup]` 前缀追加。若 raw 不含 `|` 走原逻辑（兼容旧 raw / full 模式）。
+- 打包：`node new/ai-pipeline/build-bundles.mjs`（esbuild → `dist/stage-advance.mjs`、`dist/stage-dict-batch.mjs`）；`daily.mjs` 发现源文件较新会自动重建。新增管线源文件若未跟踪需 `git add -f`（`dist/` 是否跟踪以 git status 为准）。
+- 实测（2027-01-01）：164/226/011/023/049/108/299/316/043/077/184/251/069/057/074/235/284 等 22–26 句篇目全部**单轮**完成（ok=5~7 fail=0，save=delta 或 put），每篇 1–1.5 分钟（含翻译+语言点+自动标词+释义入生词本），整体约 15 句/分钟（合并前约 6 句/分钟）。今日 1608/1600 句配额满。
+- 注意：`translate` 的 chunk 要按 manifest 的 job 边界写（`translate-<id>-p1/p2/p3`），曾把 p3 的两句误并入 p2 导致缺 `translate-*-p3.txt` 而 daily 报 PENDING 1；看 `peekraw.mjs <book> <idx> <round>` 或 `ls raw` 核对。

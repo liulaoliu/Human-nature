@@ -4238,8 +4238,27 @@ async function buildJobsRound(book, idx, round, opts = {}) {
   const allJobs = buildAiJobs(input);
   const LITE = opts.lite ?? process.env.LITE === "1";
   const LITE_TASKS = /* @__PURE__ */ new Set(["auto_vocab", "lookup", "translate", "language"]);
-  const jobs = mergeSentenceJobs(LITE ? allJobs.filter((j) => LITE_TASKS.has(j.task)) : allJobs, doc.sentences);
-  if (LITE) state.stages.lite = true;
+  const litePool = allJobs.filter((j) => LITE_TASKS.has(j.task) && j.task !== "lookup");
+  const jobs = mergeSentenceJobs(LITE ? litePool : allJobs, doc.sentences);
+  if (LITE) {
+    state.stages.lite = true;
+    const fullText = doc.sentences.map((s) => s.text).join(" ");
+    for (const j of jobs) {
+      if (j.task !== "auto_vocab") continue;
+      j.label = "\u81EA\u52A8\u6807\u8BCD+\u91CA\u4E49\uFF08cet6\uFF09";
+      j.prompt = [
+        "Read the article below and pick 20-40 English words that a CET-6 level learner would likely find unfamiliar and worth learning (content words; skip proper names unless culturally important).",
+        "Output ONE word per line, NO header, NO numbering, NO extra commentary, in EXACTLY this pipe-separated format (7 columns):",
+        "word | /IPA/ | pos | Chinese meaning | a short phrase or clause from the article containing the word \u2014 \u4E2D\u6587 | an example sentence in English \u2014 \u4E2D\u6587\u7FFB\u8BD1 | a short English definition",
+        "Example:",
+        "mitigate | /\u02C8m\u026At\u026A\u0261e\u026At/ | v. | \u51CF\u8F7B\uFF1B\u7F13\u548C | to mitigate the damage \u2014 \u51CF\u8F7B\u635F\u5BB3 | The new law mitigated the crisis. \u2014 \u65B0\u6CD5\u5F8B\u7F13\u548C\u4E86\u5371\u673A\u3002 | to make something less harmful",
+        "Rules: column 1 is the bare word as it appears in the article; column 5 quotes the context from the article with a Chinese gloss; column 6 is an English example with Chinese translation; column 7 is a brief English definition.",
+        "",
+        "ARTICLE:",
+        fullText
+      ].join("\n");
+    }
+  }
   const articleKey2 = articleKey(id, doc.sentences);
   if (jobs.length === 0) {
     state.stages.done = { at: (/* @__PURE__ */ new Date()).toISOString(), round };
@@ -5087,7 +5106,20 @@ async function applyRound(book, idx, round) {
       }
     });
     const applyFn = (task, raw, askedWords, askedIds, meta) => createApplyTaskResult(buildParams())(task, raw, askedWords, askedIds, meta);
-    const summary = applyAiResults(resultsFile.results, jobsFile.jobs, applyFn);
+    const combinedAuto = [];
+    const resultsForApply = resultsFile.results.map((r) => {
+      if (r.task === "auto_vocab" && typeof r.raw === "string" && r.raw.includes("|")) {
+        combinedAuto.push(r.raw);
+        const words = r.raw.split(/\r?\n/).map((line) => line.split("|")[0].trim().replace(/^[\s\-*•\d.]+/, "")).filter((w) => /^[A-Za-z][A-Za-z'\- ]*$/.test(w)).join("\n");
+        return { ...r, raw: words };
+      }
+      return r;
+    });
+    const summary = applyAiResults(resultsForApply, jobsFile.jobs, applyFn);
+    for (const raw of combinedAuto) {
+      const out = applyFn("lookup", raw, [], []);
+      for (const line of out.report) summary.lines.push("[auto_vocab\u2192lookup] " + line);
+    }
     const lemmaFix = [];
     if (summary.okCount > 0) {
       const selfLemmas = /* @__PURE__ */ new Set();

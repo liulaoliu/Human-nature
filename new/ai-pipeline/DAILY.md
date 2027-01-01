@@ -12,7 +12,7 @@ AI agent 照下面执行。书名、是否做完、下一本是哪本，全部�
 - 不改 `src/`、`server/`、`tools/`；不调用项目配置的任何 AI API；不用 `npm run ai:agent` / `ai:pack`。
 - 所有读写只走本机 `http://127.0.0.1:5173` 的 `/api/store/*`（用 `new/ai-pipeline/*` 里的脚本）。
 - **按日句子配额推进（默认 300 句/天，可用 `--quota=N` 调整）**：按“正文优先 → 短篇先做（按句数升序）→ 非正文（脚注/索引/年表/图表/附录/版权等）后置”的顺序做；当天新增译文句数（`state.stages.progress`：`translated - base`，逐轮累计）达到配额后不再开新篇/新一轮，**大篇可跨日续跑**（次日 `stage-apply` 会把昨日的 `translated` 记为新的 `base`，只算今天新增）；配额在本地日期 0 点重置，书做完了若还有配额，自动接着做下一本。
-- **只做三类 AI 内容（默认 lite 模式）**：① 生词：离线「一键处理（自动挑词）→ 加入生词本」(`dict` 阶段) + `auto_vocab` + `lookup` 按语境重查；② `translate` 翻译；③ `language` 语言点。其余（`golden` 金句课、`listening` 听力、`phrase`、`confusable`、`grammar_mark`、`example`、`lemma`、`pos` 等）一律略过，不要生成。
+- **只做三类 AI 内容（默认 lite 模式）**：① 生词：离线「一键处理（自动挑词）→ 加入生词本」(`dict` 阶段) + `auto_vocab`（2027-01-01 起合并为「自动标词+释义」7 列表格：AI 从文章挑 20–40 个 CET-6 以上生词，同时给出音标/词性/中文/原文语境/例句英中/英文释义；apply 时第一列直接入生词本，整表回填 lookup 词条，lite 下不再有 round-2 `lookup`）；② `translate` 翻译；③ `language` 语言点。其余（`golden` 金句课、`listening` 听力、`phrase`、`confusable`、`grammar_mark`、`example`、`lemma`、`pos` 等）一律略过，不要生成。
 - 原文断句有 OCR 残片时按残片语义作答，**不改正文**；答案必须忠实原文、语境义准确。
 - 书单已存在时，**默认不扫描目录**（不把用户新放的书插进来），只做书单里既定的任务；只有用户说“有新书导入 / 有新书”时才运行 `--scan` 追加。
 
@@ -35,6 +35,7 @@ AI agent 照下面执行。书名、是否做完、下一本是哪本，全部�
      - **P3 单进程**：`stage-advance.ts` 串起 results/apply/下一轮 jobs；`stage-jobs.ts` 导出 `buildJobsRound`；`stage-apply.ts` 导出 `applyRound`。
      - **P4**：translate/language 每块从 6 句合并为 12 句（`mergeSentenceJobs`，id 形如 `<首块id>-p1/p2`）；非正文标题后置；round-2 语境 `lookup` **保留**；`language` 仍覆盖全部句子。
      - **P6 预打包直跑**（2027-01-01）：`build-bundles.mjs` 用 esbuild 把 `stage-advance.ts`、`stage-dict-batch.ts` 打成 `dist/*.mjs` 单文件，`daily.mjs` 改由 `node` 直接跑（源文件更新时自动重建，失败回退 vite-node）；vite-node 启动开销 ~10s → ~0.14s（daily 一次 pending 检查 2.3s，一轮 apply+下一轮 jobs 7.7s）。
+     - **P7 自动标词+释义合并（lite 单轮完成）**（2027-01-01）：lite 模式不再生成 round-2 的 `lookup` 任务；`auto_vocab` 任务改为让 AI 从文章挑 20–40 个 CET-6 以上生词并按 7 列 pipe 表格输出（`word | /IPA/ | pos | 中文 | 原文语境 — 中文 | 例句英 — 中 | 英文释义`）。`stage-apply.ts` 检测到 `auto_vocab` raw 含 `|` 时，把第一列抽成纯单词列表交给 app 的 `auto_vocab` handler 直接入生词本（经离线词典过滤 CET-6 以内），再把整张表交给 app 的 `lookup` handler 填入 IPA/释义/例句，报告行前缀 `[auto_vocab→lookup]`。每篇只跑 round-1 一轮（约 5–7 个 job：auto_vocab 1 + translate/language 各 2–3），不再有 round-2。实测 22–26 句/篇从 2–3 分钟降到约 1–1.5 分钟，整体约 15 句/分钟（合并前约 6 句/分钟）。
    - 也可指定某一本：`node new/ai-pipeline/daily.mjs <book-key>`。
 
 2. **看它打印的 `>>> 需要 AI 作答`**（或 `--status`）：
@@ -48,7 +49,7 @@ AI agent 照下面执行。书名、是否做完、下一本是哪本，全部�
    `new/ai-pipeline/work/<book-key>/<idx>/round-<round>/raw/<jobId>.txt`（纯文本，无代码围栏/编号/解释）。
    - 大批量 chunk（translate / language）可参考同目录的 `raw-writer.mjs` + `gen*.mjs` 写法批量写。
    - `translate` / `language` 必须覆盖 manifest 里该 job 的全部句号；`language` 是**完整 JSON** `{"sentences":[{id,structure,grammar,idioms:[],phrases:[],usage:[]}]}`（不要 JSONL）。
-   - `auto_vocab` 只输出单词，每行一个；`lookup` 每行 7 列 `单词 | 音标 | 词性 | 中文 | 用法/搭配 | 例句英 — 中 | 英文释义`，单词列用 prompt 给的词形（动词可用原形）。
+   - `auto_vocab` 在 lite 合并模式下按 prompt 输出 7 列 `单词 | 音标 | 词性 | 中文 | 原文语境 — 中文 | 例句英 — 中 | 英文释义`（每行一个词；第一列只写单词，供 app 自动入生词本并回填释义）；非合并/完整模式下 `auto_vocab` 只输出单词每行一个。`lookup` 每行同样 7 列 `单词 | 音标 | 词性 | 中文 | 用法/搭配 | 例句英 — 中 | 英文释义`，单词列用 prompt 给的词形（动词可用原形）。
 
 3. **写齐后重跑第 1 步命令**：自动 results → apply → 生成下一轮；直到打印
    `🎉 BOOK DONE：<book-key> 全 N 篇完成`（同时自动刷新书单队列 / 进度表 / QA / EPUB 进度）。

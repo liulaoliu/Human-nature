@@ -133,7 +133,27 @@ export async function applyRound(book: string, idx: number, round: number): Prom
     const applyFn: ApplyTaskFn = (task, raw, askedWords, askedIds, meta) =>
       createApplyTaskResult(buildParams())(task, raw, askedWords, askedIds, meta)
 
-    const summary = applyAiResults(resultsFile.results as any, jobsFile.jobs as any, applyFn as any)
+    // Combined lite mode: the auto_vocab raw is a lookup table (word | IPA | pos | 中文 | ...).
+    // Feed only column 1 to the app's auto_vocab handler (it expects a word list), then feed
+    // the full table through the app's lookup handler to fill IPA / meaning / example.
+    const combinedAuto: string[] = []
+    const resultsForApply = resultsFile.results.map((r: any) => {
+      if (r.task === 'auto_vocab' && typeof r.raw === 'string' && r.raw.includes('|')) {
+        combinedAuto.push(r.raw)
+        const words = r.raw
+          .split(/\r?\n/)
+          .map((line) => line.split('|')[0].trim().replace(/^[\s\-*•\d.]+/, ''))
+          .filter((w) => /^[A-Za-z][A-Za-z'\- ]*$/.test(w))
+          .join('\n')
+        return { ...r, raw: words }
+      }
+      return r
+    })
+    const summary = applyAiResults(resultsForApply as any, jobsFile.jobs as any, applyFn as any)
+    for (const raw of combinedAuto) {
+      const out = applyFn('lookup', raw, [], [])
+      for (const line of out.report) summary.lines.push('[auto_vocab→lookup] ' + line)
+    }
 
     // Pipeline-side fix for the heuristic lemma loop: adjectives like "unstudied"/"unconvinced"
     // have lemmaOf() = "unstudi"/"unconvinc" while normalizeWord(word) is the word itself.

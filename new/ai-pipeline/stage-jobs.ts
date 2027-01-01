@@ -124,8 +124,32 @@ export async function buildJobsRound(
   // listening quiz and the extra drill metadata can be generated later on demand.
   const LITE = opts.lite ?? process.env.LITE === '1'
   const LITE_TASKS = new Set(['auto_vocab', 'lookup', 'translate', 'language'])
-  const jobs = mergeSentenceJobs(LITE ? allJobs.filter((j) => LITE_TASKS.has(j.task)) : allJobs, doc.sentences as any[])
-  if (LITE) state.stages.lite = true
+  // In lite mode the separate lookup round is folded into the auto_vocab job:
+  // the AI picks the words AND gives IPA / pos / Chinese meaning / context example /
+  // English example + translation / English definition in one pipe-separated line per word.
+  // stage-apply then feeds column 1 to the app's auto_vocab handler and the full table to
+  // its lookup handler. No lookup jobs are emitted, so each article finishes in one round.
+  const litePool = allJobs.filter((j) => LITE_TASKS.has(j.task) && j.task !== 'lookup')
+  const jobs = mergeSentenceJobs(LITE ? litePool : allJobs, doc.sentences as any[])
+  if (LITE) {
+    state.stages.lite = true
+    const fullText = doc.sentences.map((s: any) => s.text).join(' ')
+    for (const j of jobs) {
+      if (j.task !== 'auto_vocab') continue
+      j.label = '自动标词+释义（cet6）'
+      j.prompt = [
+        'Read the article below and pick 20-40 English words that a CET-6 level learner would likely find unfamiliar and worth learning (content words; skip proper names unless culturally important).',
+        'Output ONE word per line, NO header, NO numbering, NO extra commentary, in EXACTLY this pipe-separated format (7 columns):',
+        'word | /IPA/ | pos | Chinese meaning | a short phrase or clause from the article containing the word — 中文 | an example sentence in English — 中文翻译 | a short English definition',
+        'Example:',
+        'mitigate | /ˈmɪtɪɡeɪt/ | v. | 减轻；缓和 | to mitigate the damage — 减轻损害 | The new law mitigated the crisis. — 新法律缓和了危机。 | to make something less harmful',
+        'Rules: column 1 is the bare word as it appears in the article; column 5 quotes the context from the article with a Chinese gloss; column 6 is an English example with Chinese translation; column 7 is a brief English definition.',
+        '',
+        'ARTICLE:',
+        fullText,
+      ].join('\n')
+    }
+  }
   const articleKey = articleKeyOf(id, doc.sentences)
   if (jobs.length === 0) {
     // Nothing left to ask: mark the article finished in the ledger.
