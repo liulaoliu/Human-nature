@@ -81,21 +81,29 @@ export async function http(url: string, init?: RequestInit): Promise<HttpResult>
 
 // ---- 3. vocab store ----
 import { hydrateSentenceTexts, compactSentenceTexts } from '../../src/core/vocab/sentenceTexts'
-import { diffVocabLibraries, countVocabDeltaChanges } from '../../src/core/vocab/delta'
+import { diffVocabLibraries, countVocabDeltaChanges, type VocabDiffHints } from '../../src/core/vocab/delta'
 import type { VocabLibrary } from '../../src/types/document'
 
-export async function loadLibrary(): Promise<{ lib: VocabLibrary; base: string }> {
+export interface LoadedLibrary {
+  /** 补回句子原文的 hydrated 词库（应用器使用） */
+  lib: VocabLibrary
+  /** 服务端基线原样（compact 形态；保存增量时直接当 prevCompact，省一次全库压缩） */
+  compact: VocabLibrary
+  base: string
+}
+
+export async function loadLibrary(): Promise<LoadedLibrary> {
   const r = await http(`${API}/vocab`)
   if (!r.ok) throw new Error(`GET /vocab failed ${r.status} ${r.text.slice(0, 200)}`)
   const raw = r.body?.value
   if (!raw) throw new Error('GET /vocab: empty value')
   const compact = typeof raw === 'string' ? (JSON.parse(raw) as VocabLibrary) : (raw as VocabLibrary)
   const lib = hydrateSentenceTexts(compact)
-  return { lib, base: String(r.body?.updatedAt ?? '') }
+  return { lib, compact, base: String(r.body?.updatedAt ?? '') }
 }
 
-export async function saveLibrary(lib: VocabLibrary, base: string): Promise<string> {
-  const body = JSON.stringify(compactSentenceTexts(lib))
+async function putVocabCompact(compact: VocabLibrary, base: string): Promise<string> {
+  const body = JSON.stringify(compact)
   const r = await http(`${API}/vocab`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json', 'X-Vocab-Base': base },
@@ -106,10 +114,16 @@ export async function saveLibrary(lib: VocabLibrary, base: string): Promise<stri
   return String(r.body?.updatedAt ?? '')
 }
 
+export async function saveLibrary(lib: VocabLibrary, base: string): Promise<string> {
+  return putVocabCompact(compactSentenceTexts(lib), base)
+}
+
 export interface SmartSaveResult {
   updatedAt: string
   mode: 'delta' | 'put'
   deltaChanges?: number
+  /** 保存后的 compact 形态（与服务端新基线等价，供同进程下次复用） */
+  compact: VocabLibrary
 }
 
 /**
@@ -161,11 +175,63 @@ function canonicalizeForDelta(prev: any, next: any): any {
   return out
 }
 
-export async function saveLibrarySmart(prev: VocabLibrary, next: VocabLibrary, base: string): Promise<SmartSaveResult> {
+/**
+ * 从「修改前的 hydrated 库」和「修改后的 hydrated 库」比较对象引用，得到变化 key 提示：
+ * pipeline 里 core 应用器都是不可变的（未改动条目保持同一引用），所以未在集合里的 key
+ * 内容一定未变，diff 可以跳过逐字段深比较。即使调用方传的是 compact 库，引用都不同，
+ * 结果是「所有键都进集合」，只是退回全量深比较，语义不变。
+ */
+function diffHintsFromHydrated(prev: VocabLibrary, next: VocabLibrary): VocabDiffHints {
+  const changedItemIds = new Set<string>()
+  const prevItems = new Map<string, unknown>()
+  for (const it of prev.items ?? []) {
+    if (typeof it?.id === 'string' && it.id) prevItems.set(it.id, it)
+  }
+  for (const it of next.items ?? []) {
+    if (typeof it?.id === 'string' && it.id && prevItems.get(it.id) !== it) changedItemIds.add(it.id)
+  }
+
+  const changedEntryKeys = new Set<string>()
+  const prevEntries = new Map<string, unknown>()
+  for (const e of prev.articleEntries ?? []) {
+    if (typeof e?.articleId === 'string' && e.articleId && typeof e?.lemma === 'string' && e.lemma) {
+      prevEntries.set(e.articleId + '\u0000' + e.lemma, e)
+    }
+  }
+  for (const e of next.articleEntries ?? []) {
+    if (typeof e?.articleId === 'string' && e.articleId && typeof e?.lemma === 'string' && e.lemma) {
+      const key = e.articleId + '\u0000' + e.lemma
+      if (prevEntries.get(key) !== e) changedEntryKeys.add(key)
+    }
+  }
+
+  const changedTombstoneKeys = new Set<string>()
+  const prevTombs = new Map<string, unknown>()
+  for (const t of prev.tombstones ?? []) {
+    if (typeof t?.key === 'string' && t.key) prevTombs.set(t.key, t)
+  }
+  for (const t of next.tombstones ?? []) {
+    if (typeof t?.key === 'string' && t.key && prevTombs.get(t.key) !== t) changedTombstoneKeys.add(t.key)
+  }
+
+  return { changedItemIds, changedEntryKeys, changedTombstoneKeys }
+}
+
+export interface SmartSaveOptions {
+  /** 调用方已有 base 对应的 compact 基线时传入（loadLibrary 返回的 compact），免去压缩 prev */
+  prevCompact?: VocabLibrary
+}
+
+export async function saveLibrarySmart(
+  prev: VocabLibrary,
+  next: VocabLibrary,
+  base: string,
+  opts: SmartSaveOptions = {},
+): Promise<SmartSaveResult> {
   const t0 = Date.now()
-  const prevCompact = compactSentenceTexts(prev)
+  const prevCompact = opts.prevCompact ?? compactSentenceTexts(prev)
   const nextCompact = canonicalizeForDelta(prevCompact, compactSentenceTexts(next))
-  const delta = diffVocabLibraries(prevCompact, nextCompact)
+  const delta = diffVocabLibraries(prevCompact, nextCompact, diffHintsFromHydrated(prev, next))
   if (!delta) {
     // 诊断：diff 为空时说明哪些检查没通过（仅 stderr，便于排查退回整库 PUT 的原因）
     const p: any = prevCompact
@@ -232,13 +298,15 @@ export async function saveLibrarySmart(prev: VocabLibrary, next: VocabLibrary, b
       console.error(
         `[vocab] delta saved changes=${countVocabDeltaChanges(delta)} items+${delta.upserts.length}/-${delta.removes.length} ${Date.now() - t0}ms`,
       )
-      return { updatedAt, mode: 'delta', deltaChanges: countVocabDeltaChanges(delta) }
+      return { updatedAt, mode: 'delta', deltaChanges: countVocabDeltaChanges(delta), compact: nextCompact }
     }
     console.error(`[vocab] delta rejected status=${r.status}; fallback to full PUT`)
   }
-  const updatedAt = await saveLibrary(next, base)
+  // 回退整库 PUT 时不能复用 canonicalize 重排后的 nextCompact：服务端存的是 next 自己的顺序。
+  const fallbackCompact = compactSentenceTexts(next)
+  const updatedAt = await putVocabCompact(fallbackCompact, base)
   console.error(`[vocab] full PUT saved ${Date.now() - t0}ms`)
-  return { updatedAt, mode: 'put' }
+  return { updatedAt, mode: 'put', compact: fallbackCompact }
 }
 
 /**

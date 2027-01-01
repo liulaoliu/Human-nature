@@ -79,7 +79,8 @@ async function main() {
   await backupVocab(loaded.lib, book)
   const doc = await loadDoc(id)
   await backupDoc(doc)
-  const prevLib = structuredClone(loaded.lib)
+  const prevLib = loaded.lib
+  const prevCompact = loaded.compact
   let lib: VocabLibrary = loaded.lib
   let base = loaded.base
   const sentences: Sentence[] = doc.sentences
@@ -167,7 +168,7 @@ async function main() {
 
   let saveMode: 'delta' | 'put' | null = null
   if (changed) {
-    const saved = await saveLibrarySmart(prevLib, lib, base)
+    const saved = await saveLibrarySmart(prevLib, lib, base, { prevCompact })
     out(`saved library (${saved.mode}): base=${base} -> ${saved.updatedAt} items=${lib.items.length}`)
     base = saved.updatedAt
     saveMode = saved.mode

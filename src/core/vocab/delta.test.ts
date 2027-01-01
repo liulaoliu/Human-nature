@@ -111,6 +111,52 @@ describe('diffVocabLibraries / applyVocabDelta', () => {
     expect(shouldSendVocabDelta(small as NonNullable<typeof small>, prev.items.length)).toBe(true)
   })
 
+  it('深比较：updatedAt 没变也能识别字段/嵌套数组变化；键顺序按 JSON 语义忽略', () => {
+    const prev = base()
+    const sameUpdatedAtChanged: VocabLibrary = {
+      ...prev,
+      items: [
+        prev.items[0] as VocabItem,
+        { ...(prev.items[1] as VocabItem), meaning: '乙改' },
+        prev.items[2] as VocabItem,
+      ],
+    }
+    const d1 = diffVocabLibraries(prev, sameUpdatedAtChanged)
+    expect(d1?.upserts.map((it) => it.id)).toEqual(['beta'])
+
+    const alpha = prev.items[0] as VocabItem
+    const reorderedKeys = Object.fromEntries(Object.entries(alpha).reverse()) as VocabItem
+    const d2 = diffVocabLibraries(prev, {
+      ...prev,
+      items: [reorderedKeys, prev.items[1] as VocabItem, prev.items[2] as VocabItem],
+    })
+    expect(d2?.upserts).toEqual([])
+  })
+
+  it('diff hints：只深比较提示集合里的保留项，新增项照常 upsert', () => {
+    const prev = base()
+    const next: VocabLibrary = {
+      ...prev,
+      items: [
+        prev.items[0] as VocabItem,
+        { ...(prev.items[1] as VocabItem), meaning: 'β 改' },
+        prev.items[2] as VocabItem,
+        item('delta'),
+      ],
+      articleEntries: [
+        prev.articleEntries?.[0] as ArticleVocabEntry,
+        { ...(prev.articleEntries?.[1] as ArticleVocabEntry), via: 'ai' },
+        entry('a3', 'delta'),
+      ],
+    }
+    const delta = diffVocabLibraries(prev, next, {
+      changedItemIds: new Set(['beta']),
+      changedEntryKeys: new Set(['a2\u0000beta']),
+    })
+    expect(delta?.upserts.map((it) => it.id)).toEqual(['beta', 'delta'])
+    expect(delta?.articleEntries?.map((e) => `${e.articleId}:${e.lemma}`)).toEqual(['a2:beta', 'a3:delta'])
+  })
+
   it('sentenceTexts 同值不重复发；apply 不修改原对象', () => {
     const prev = base()
     const next: VocabLibrary = {

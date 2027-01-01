@@ -36,10 +36,67 @@ function own(lib: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(lib, key) && (lib as Record<string, unknown>)[key] !== undefined
 }
 
+function sameJsonSlow(a: unknown, b: unknown): boolean {
+  try {
+    return JSON.stringify(a) === JSON.stringify(b)
+  } catch {
+    return false
+  }
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false
+  const proto = Object.getPrototypeOf(v)
+  return proto === Object.prototype || proto === null
+}
+
+function jsonKeysOf(value: Record<string, unknown>): string[] {
+  return Object.keys(value).filter((key) => {
+    const v = value[key]
+    return v !== undefined && typeof v !== 'function' && typeof v !== 'symbol'
+  })
+}
+
+/**
+ * JSON 语义的深比较，避免对未变化的大对象反复 `JSON.stringify` 两次。
+ * 只走普通对象 / 数组 / 正常标量；遇到 Date、undefined 元素、toJSON、非有限数等边界
+ * 退回 `JSON.stringify`，保证与旧口径一致（循环引用仍按旧行为返回 false）。
+ */
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (a === null || b === null) return false
+  const ta = typeof a
+  const tb = typeof b
+  if (ta === 'string' || ta === 'boolean') return a === b
+  if (ta === 'number' && tb === 'number' && Number.isFinite(a) && Number.isFinite(b)) return a === b
+  if (ta !== 'object' || tb !== 'object') return sameJsonSlow(a, b)
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!(i in a) || !(i in b)) return sameJsonSlow(a, b)
+      const va = a[i]
+      const vb = b[i]
+      if (va === undefined || vb === undefined) return sameJsonSlow(a, b)
+      if (!jsonEqual(va, vb)) return false
+    }
+    return true
+  }
+  if (!isPlainObject(a) || !isPlainObject(b)) return sameJsonSlow(a, b)
+  if (typeof a.toJSON === 'function' || typeof b.toJSON === 'function') return sameJsonSlow(a, b)
+  const ak = jsonKeysOf(a)
+  const bk = jsonKeysOf(b)
+  if (ak.length !== bk.length) return false
+  for (const key of ak) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
+    if (!jsonEqual(a[key], b[key])) return false
+  }
+  return true
+}
+
 function sameJson(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true
   try {
-    return JSON.stringify(a) === JSON.stringify(b)
+    return jsonEqual(a, b)
   } catch {
     return false
   }
@@ -70,6 +127,18 @@ function tombKeyOf(tomb: VocabTombstone): string | null {
   return typeof key === 'string' && key ? key : null
 }
 
+/**
+ * 可选变更提示（给「从旧库不可变地派生新库」的调用方用）：
+ * 数组 key 不在对应集合里时跳过深比较，直接视为未变化；集合里的 key 仍会逐字段比较。
+ * 不传提示 = 与旧行为完全一致，所有保留条目都做深比较。
+ */
+export interface VocabDiffHints {
+  changedItemIds?: ReadonlySet<string>
+  /** `${articleId}\u0000${lemma}` */
+  changedEntryKeys?: ReadonlySet<string>
+  changedTombstoneKeys?: ReadonlySet<string>
+}
+
 interface OrderedDiff<T> {
   upserts: T[]
   removes: string[]
@@ -83,6 +152,7 @@ function diffOrdered<T>(
   prev: readonly T[],
   next: readonly T[],
   keyOf: (item: T) => string | null,
+  changedKeys?: ReadonlySet<string>,
 ): OrderedDiff<T> | null {
   const prevKeys = new Map<string, T>()
   const prevOrder: string[] = []
@@ -115,6 +185,7 @@ function diffOrdered<T>(
     const key = keyOf(item) as string
     const before = prevKeys.get(key)
     if (before === undefined) upserts.push(item)
+    else if (changedKeys && !changedKeys.has(key)) continue
     else if (before !== item && !sameJson(before, item)) upserts.push(item)
   }
   return { upserts, removes }
@@ -124,7 +195,11 @@ function diffOrdered<T>(
  * 生成 delta。返回 null 表示不适合增量（调用方走整库 PUT）：
  * 顶层结构/可选字段 presence 变化、含未知顶层字段、条目缺 id、顺序重排、重复 key 等。
  */
-export function diffVocabLibraries(prev: VocabLibrary, next: VocabLibrary): VocabDelta | null {
+export function diffVocabLibraries(
+  prev: VocabLibrary,
+  next: VocabLibrary,
+  hints?: VocabDiffHints,
+): VocabDelta | null {
   if (hasUnknownTopKeys(prev) || hasUnknownTopKeys(next)) return null
   if (!sameJson(prev.schemaVersion, next.schemaVersion)) return null
 
@@ -133,7 +208,7 @@ export function diffVocabLibraries(prev: VocabLibrary, next: VocabLibrary): Voca
     if (own(prev, key) !== own(next, key)) return null
   }
 
-  const itemDiff = diffOrdered(prev.items, next.items, itemIdOf)
+  const itemDiff = diffOrdered(prev.items, next.items, itemIdOf, hints?.changedItemIds)
   if (!itemDiff) return null
   // 空 id 的旧数据无法按主键对位；直接回退整库。
   if (prev.items.some((it) => itemIdOf(it) === null) || next.items.some((it) => itemIdOf(it) === null)) {
@@ -147,7 +222,12 @@ export function diffVocabLibraries(prev: VocabLibrary, next: VocabLibrary): Voca
 
   if (own(next, 'articleEntries')) {
     if (!Array.isArray(prev.articleEntries) || !Array.isArray(next.articleEntries)) return null
-    const entryDiff = diffOrdered(prev.articleEntries, next.articleEntries, entryKeyOf)
+    const entryDiff = diffOrdered(
+      prev.articleEntries,
+      next.articleEntries,
+      entryKeyOf,
+      hints?.changedEntryKeys,
+    )
     if (!entryDiff) return null
     const entryByKey = new Map<string, ArticleVocabEntry>()
     for (const entry of prev.articleEntries) {
@@ -185,7 +265,12 @@ export function diffVocabLibraries(prev: VocabLibrary, next: VocabLibrary): Voca
 
   if (own(next, 'tombstones')) {
     if (!Array.isArray(prev.tombstones) || !Array.isArray(next.tombstones)) return null
-    const tombDiff = diffOrdered(prev.tombstones, next.tombstones, tombKeyOf)
+    const tombDiff = diffOrdered(
+      prev.tombstones,
+      next.tombstones,
+      tombKeyOf,
+      hints?.changedTombstoneKeys,
+    )
     if (!tombDiff) return null
     if (tombDiff.upserts.length) delta.tombstones = tombDiff.upserts
     if (tombDiff.removes.length) delta.removeTombstones = tombDiff.removes

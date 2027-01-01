@@ -74,7 +74,8 @@ async function dictOne(book: string, idx: number, dictReady: { dict: ReturnType<
     await backupVocab(loaded.lib, book)
     const doc = await loadDoc(id)
     await backupDoc(doc)
-    const prevLib = structuredClone(loaded.lib)
+    const prevLib = loaded.lib
+    const prevCompact = loaded.compact
     let lib: VocabLibrary = loaded.lib
     let base = loaded.base
     const sentences: Sentence[] = doc.sentences
@@ -148,7 +149,7 @@ async function dictOne(book: string, idx: number, dictReady: { dict: ReturnType<
 
     let saveMode: 'delta' | 'put' | null = null
     if (changed) {
-      const saved = await saveLibrarySmart(prevLib, lib, base)
+      const saved = await saveLibrarySmart(prevLib, lib, base, { prevCompact })
       base = saved.updatedAt
       saveMode = saved.mode
     }

@@ -239,11 +239,30 @@ function mergeOptionalList(a, b) {
   if (a === void 0 && b === void 0) return void 0;
   return mergeUnique(a ?? [], b ?? []);
 }
+function indexRowsByMatch(rows) {
+  const firstByLemma = /* @__PURE__ */ new Map();
+  const firstByWord = /* @__PURE__ */ new Map();
+  rows.forEach((row, index) => {
+    const lemma = lemmaOf(row.word);
+    if (!firstByLemma.has(lemma)) firstByLemma.set(lemma, { row, index });
+    const word = normalizeWord(row.word);
+    if (!firstByWord.has(word)) firstByWord.set(word, { row, index });
+  });
+  return (item) => {
+    const byLemma = firstByLemma.get(item.lemma);
+    const byWord = firstByWord.get(normalizeWord(item.word));
+    if (!byLemma) return byWord?.row;
+    if (!byWord) return byLemma.row;
+    return byLemma.index <= byWord.index ? byLemma.row : byWord.row;
+  };
+}
 function applyExamples(library, rows, now = /* @__PURE__ */ new Date(), origin = "ai") {
+  if (!rows.length) return library;
   const iso = now.toISOString();
   let changed = false;
+  const findRow = indexRowsByMatch(rows);
   const items = library.items.map((it) => {
-    const row = rows.find((r) => lemmaOf(r.word) === it.lemma || normalizeWord(r.word) === normalizeWord(it.word));
+    const row = findRow(it);
     if (!row) return it;
     const next = [...it.examples];
     let touched = false;
@@ -1235,10 +1254,58 @@ var KNOWN_TOP_KEYS = /* @__PURE__ */ new Set([
 function own(lib, key) {
   return Object.prototype.hasOwnProperty.call(lib, key) && lib[key] !== void 0;
 }
+function sameJsonSlow(a, b) {
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+function isPlainObject(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+function jsonKeysOf(value) {
+  return Object.keys(value).filter((key) => {
+    const v = value[key];
+    return v !== void 0 && typeof v !== "function" && typeof v !== "symbol";
+  });
+}
+function jsonEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null) return false;
+  const ta = typeof a;
+  const tb = typeof b;
+  if (ta === "string" || ta === "boolean") return a === b;
+  if (ta === "number" && tb === "number" && Number.isFinite(a) && Number.isFinite(b)) return a === b;
+  if (ta !== "object" || tb !== "object") return sameJsonSlow(a, b);
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!(i in a) || !(i in b)) return sameJsonSlow(a, b);
+      const va = a[i];
+      const vb = b[i];
+      if (va === void 0 || vb === void 0) return sameJsonSlow(a, b);
+      if (!jsonEqual(va, vb)) return false;
+    }
+    return true;
+  }
+  if (!isPlainObject(a) || !isPlainObject(b)) return sameJsonSlow(a, b);
+  if (typeof a.toJSON === "function" || typeof b.toJSON === "function") return sameJsonSlow(a, b);
+  const ak = jsonKeysOf(a);
+  const bk = jsonKeysOf(b);
+  if (ak.length !== bk.length) return false;
+  for (const key of ak) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    if (!jsonEqual(a[key], b[key])) return false;
+  }
+  return true;
+}
 function sameJson(a, b) {
   if (Object.is(a, b)) return true;
   try {
-    return JSON.stringify(a) === JSON.stringify(b);
+    return jsonEqual(a, b);
   } catch {
     return false;
   }
@@ -1262,7 +1329,7 @@ function tombKeyOf(tomb) {
   const key = tomb?.key;
   return typeof key === "string" && key ? key : null;
 }
-function diffOrdered(prev, next, keyOf) {
+function diffOrdered(prev, next, keyOf, changedKeys) {
   const prevKeys = /* @__PURE__ */ new Map();
   const prevOrder = [];
   for (const item of prev) {
@@ -1292,18 +1359,19 @@ function diffOrdered(prev, next, keyOf) {
     const key = keyOf(item);
     const before = prevKeys.get(key);
     if (before === void 0) upserts.push(item);
+    else if (changedKeys && !changedKeys.has(key)) continue;
     else if (before !== item && !sameJson(before, item)) upserts.push(item);
   }
   return { upserts, removes };
 }
-function diffVocabLibraries(prev, next) {
+function diffVocabLibraries(prev, next, hints) {
   if (hasUnknownTopKeys(prev) || hasUnknownTopKeys(next)) return null;
   if (!sameJson(prev.schemaVersion, next.schemaVersion)) return null;
   const optionalKeys = ["articleEntries", "sentenceTexts", "tombstones"];
   for (const key of optionalKeys) {
     if (own(prev, key) !== own(next, key)) return null;
   }
-  const itemDiff = diffOrdered(prev.items, next.items, itemIdOf);
+  const itemDiff = diffOrdered(prev.items, next.items, itemIdOf, hints?.changedItemIds);
   if (!itemDiff) return null;
   if (prev.items.some((it) => itemIdOf(it) === null) || next.items.some((it) => itemIdOf(it) === null)) {
     return null;
@@ -1314,7 +1382,12 @@ function diffVocabLibraries(prev, next) {
   };
   if (own(next, "articleEntries")) {
     if (!Array.isArray(prev.articleEntries) || !Array.isArray(next.articleEntries)) return null;
-    const entryDiff = diffOrdered(prev.articleEntries, next.articleEntries, entryKeyOf);
+    const entryDiff = diffOrdered(
+      prev.articleEntries,
+      next.articleEntries,
+      entryKeyOf,
+      hints?.changedEntryKeys
+    );
     if (!entryDiff) return null;
     const entryByKey = /* @__PURE__ */ new Map();
     for (const entry of prev.articleEntries) {
@@ -1350,7 +1423,12 @@ function diffVocabLibraries(prev, next) {
   }
   if (own(next, "tombstones")) {
     if (!Array.isArray(prev.tombstones) || !Array.isArray(next.tombstones)) return null;
-    const tombDiff = diffOrdered(prev.tombstones, next.tombstones, tombKeyOf);
+    const tombDiff = diffOrdered(
+      prev.tombstones,
+      next.tombstones,
+      tombKeyOf,
+      hints?.changedTombstoneKeys
+    );
     if (!tombDiff) return null;
     if (tombDiff.upserts.length) delta.tombstones = tombDiff.upserts;
     if (tombDiff.removes.length) delta.removeTombstones = tombDiff.removes;
@@ -1428,10 +1506,10 @@ async function loadLibrary() {
   if (!raw) throw new Error("GET /vocab: empty value");
   const compact = typeof raw === "string" ? JSON.parse(raw) : raw;
   const lib = hydrateSentenceTexts(compact);
-  return { lib, base: String(r.body?.updatedAt ?? "") };
+  return { lib, compact, base: String(r.body?.updatedAt ?? "") };
 }
-async function saveLibrary(lib, base) {
-  const body = JSON.stringify(compactSentenceTexts(lib));
+async function putVocabCompact(compact, base) {
+  const body = JSON.stringify(compact);
   const r = await http(`${API}/vocab`, {
     method: "PUT",
     headers: { "content-type": "application/json", "X-Vocab-Base": base },
@@ -1474,11 +1552,43 @@ function canonicalizeForDelta(prev, next) {
   if ("tombstones" in next) out.tombstones = reorder(prev?.tombstones, next.tombstones, keyOfTomb);
   return out;
 }
-async function saveLibrarySmart(prev, next, base) {
+function diffHintsFromHydrated(prev, next) {
+  const changedItemIds = /* @__PURE__ */ new Set();
+  const prevItems = /* @__PURE__ */ new Map();
+  for (const it of prev.items ?? []) {
+    if (typeof it?.id === "string" && it.id) prevItems.set(it.id, it);
+  }
+  for (const it of next.items ?? []) {
+    if (typeof it?.id === "string" && it.id && prevItems.get(it.id) !== it) changedItemIds.add(it.id);
+  }
+  const changedEntryKeys = /* @__PURE__ */ new Set();
+  const prevEntries = /* @__PURE__ */ new Map();
+  for (const e of prev.articleEntries ?? []) {
+    if (typeof e?.articleId === "string" && e.articleId && typeof e?.lemma === "string" && e.lemma) {
+      prevEntries.set(e.articleId + "\0" + e.lemma, e);
+    }
+  }
+  for (const e of next.articleEntries ?? []) {
+    if (typeof e?.articleId === "string" && e.articleId && typeof e?.lemma === "string" && e.lemma) {
+      const key = e.articleId + "\0" + e.lemma;
+      if (prevEntries.get(key) !== e) changedEntryKeys.add(key);
+    }
+  }
+  const changedTombstoneKeys = /* @__PURE__ */ new Set();
+  const prevTombs = /* @__PURE__ */ new Map();
+  for (const t of prev.tombstones ?? []) {
+    if (typeof t?.key === "string" && t.key) prevTombs.set(t.key, t);
+  }
+  for (const t of next.tombstones ?? []) {
+    if (typeof t?.key === "string" && t.key && prevTombs.get(t.key) !== t) changedTombstoneKeys.add(t.key);
+  }
+  return { changedItemIds, changedEntryKeys, changedTombstoneKeys };
+}
+async function saveLibrarySmart(prev, next, base, opts = {}) {
   const t0 = Date.now();
-  const prevCompact = compactSentenceTexts(prev);
+  const prevCompact = opts.prevCompact ?? compactSentenceTexts(prev);
   const nextCompact = canonicalizeForDelta(prevCompact, compactSentenceTexts(next));
-  const delta = diffVocabLibraries(prevCompact, nextCompact);
+  const delta = diffVocabLibraries(prevCompact, nextCompact, diffHintsFromHydrated(prev, next));
   if (!delta) {
     const p = prevCompact;
     const n = nextCompact;
@@ -1543,13 +1653,14 @@ async function saveLibrarySmart(prev, next, base) {
       console.error(
         `[vocab] delta saved changes=${countVocabDeltaChanges(delta)} items+${delta.upserts.length}/-${delta.removes.length} ${Date.now() - t0}ms`
       );
-      return { updatedAt: updatedAt2, mode: "delta", deltaChanges: countVocabDeltaChanges(delta) };
+      return { updatedAt: updatedAt2, mode: "delta", deltaChanges: countVocabDeltaChanges(delta), compact: nextCompact };
     }
     console.error(`[vocab] delta rejected status=${r.status}; fallback to full PUT`);
   }
-  const updatedAt = await saveLibrary(next, base);
+  const fallbackCompact = compactSentenceTexts(next);
+  const updatedAt = await putVocabCompact(fallbackCompact, base);
   console.error(`[vocab] full PUT saved ${Date.now() - t0}ms`);
-  return { updatedAt, mode: "put" };
+  return { updatedAt, mode: "put", compact: fallbackCompact };
 }
 async function backupVocab(lib, book) {
   const file = path.join(BACKUP_DIR, `vocab-baseline-${book}.json.gz`);
@@ -1891,7 +2002,8 @@ async function dictOne(book, idx, dictReady) {
     await backupVocab(loaded.lib, book);
     const doc = await loadDoc(id);
     await backupDoc(doc);
-    const prevLib = structuredClone(loaded.lib);
+    const prevLib = loaded.lib;
+    const prevCompact = loaded.compact;
     let lib = loaded.lib;
     let base = loaded.base;
     const sentences = doc.sentences;
@@ -1955,7 +2067,7 @@ async function dictOne(book, idx, dictReady) {
     if (committed > 0) changed = true;
     let saveMode = null;
     if (changed) {
-      const saved = await saveLibrarySmart(prevLib, lib, base);
+      const saved = await saveLibrarySmart(prevLib, lib, base, { prevCompact });
       base = saved.updatedAt;
       saveMode = saved.mode;
     }

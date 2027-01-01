@@ -56,9 +56,10 @@ export async function applyRound(book: string, idx: number, round: number): Prom
     const state = await loadState(book, idx)
     const loaded = await loadLibrary()
     let base = loaded.base
-    // 快照：部分应用器（auto_vocab / lookup 等）会原地改 holder.lib，直接引用 loaded.lib
-    // 会让 prev 与 next 指向同一对象，diff 恒为空而退回整库 PUT（实测 10s+）。
-    const prevLib = structuredClone(loaded.lib)
+    // 应用器都是纯函数（不改输入），prevLib 直接引用 loaded.lib 即可；同时复用 loadLibrary 的
+    // compact 基线做增量 diff，省掉全库 structuredClone + 再次压缩 prev（实测 ~1.0s/轮）。
+    const prevLib = loaded.lib
+    const prevCompact = loaded.compact
     const doc = await loadDoc(id)
     const listeningKey = articleKeyOf(id, doc.sentences)
 
@@ -216,7 +217,7 @@ export async function applyRound(book: string, idx: number, round: number): Prom
     let vocabUpdatedAt: string | null = null
     let saveMode: 'delta' | 'put' | null = null
     if (holder.libDirty) {
-      const saved = await saveLibrarySmart(prevLib, holder.lib, base)
+      const saved = await saveLibrarySmart(prevLib, holder.lib, base, { prevCompact })
       vocabUpdatedAt = saved.updatedAt
       base = vocabUpdatedAt
       saveMode = saved.mode
