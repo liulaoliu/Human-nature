@@ -81,7 +81,8 @@ SQLite 解决的是这些**运维和演进问题**，不是“加了 SQLite 就�
   单条评分走 `PATCH /vocab/delta`（`baseUpdatedAt` + upserts/removes + 可选 articleEntries /
   sentenceTexts / tombstones 增量），只改变化行与单条 `words` 投影，不再整库 parse/stringify/gzip；
   整库 `PUT /vocab` 留给导入/备份/冲突兜底，并保留「内容哈希相同不重复写」快路径。
-  delta 快照按 10 分钟间隔节流（整库 PUT / 迁移强制留一版），避免连续评分堆满 5 版 24MB 快照。
+  delta 快照按 30 分钟间隔节流（整库 PUT / 迁移强制留一版），且 `PATCH /vocab/delta` 返回后才在
+  后台（`setImmediate` + 异步 gzip）补拍，避免连续评分/管线保存时每隔 10 分钟撞上一次 2–4s 同步尖刺。
 - 词库镜像（2026-12-25 起）在 IndexedDB 里存带格式标记的
   `{ format: 'vocab-blob-v1', value: Blob | 对象, count, at }`（`IdbVocabRepo.saveSerialized`），
   快照同样带标记并**按 10 分钟节流**（首版必留，连续评分不双写 26MB）；旧的无标记 Blob /

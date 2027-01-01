@@ -54,6 +54,7 @@ import {
   rebuildArticleProjection,
 } from './sqliteProjection.ts'
 import { isRecord } from './types/guards.ts'
+import { createVocabDeltaSnapshotScheduler, nextSnapshotAt, pruneSnapshots } from './vocabSnapshot.ts'
 
 /**
  * 服务端 SQLite 存储（Node 22.5+ 自带的 `node:sqlite`，不引原生 npm 包）。
@@ -89,13 +90,7 @@ try {
 
 export { SCHEMA_VERSION } from './sqliteSchema.ts'
 export { ensureSchema } from './sqliteMigrations.ts'
-/**
- * 留最近 5 版 + 历史最大的一版。
- *
- * 从 8 降到 5 是为了磁盘：整库 payload 16MB，8 版就是 128MB，占满整个 `.db` 的一多半。
- * 5 版已经够「误操作后回退」用（再往前的一天一份整库备份还留着）。
- */
-const SNAP_KEEP = 5
+export { VOCAB_DELTA_SNAPSHOT_MIN_INTERVAL_MS } from './vocabSnapshot.ts'
 
 /**
  * 词库保存：v18 起主存是 `vocab_items` 等规范化表（见 vocabStorage.ts），
@@ -130,17 +125,6 @@ export function resolveDbPath(root: string): string {
   return env || join(root, 'data', 'xueba.db')
 }
 
-/** 同一毫秒内连续保存时，快照主键也要唯一（否则会覆盖上一版）。 */
-function nextSnapshotAt(db: DatabaseSync): string {
-  let at = nowIso()
-  for (let i = 0; i < 100; i++) {
-    const hit = db.prepare('SELECT 1 FROM vocab_snapshots WHERE at = ?').get(at)
-    if (!hit) return at
-    at = new Date(Date.parse(at) + 1).toISOString()
-  }
-  return `${at}:${Math.random().toString(36).slice(2, 8)}`
-}
-
 /** 版本号必须严格递增：乐观锁拿 `updated_at` 当令牌，同一毫秒连存两次会撞令牌。 */
 export { VocabConflictError }
 
@@ -164,21 +148,6 @@ function articleWithCreatedAt(article: unknown, createdAt: unknown): unknown {
 function assertLibrary(lib: unknown): asserts lib is { items: unknown[] } {
   if (!lib || typeof lib !== 'object' || !Array.isArray((lib as { items?: unknown }).items)) {
     throw new Error('词库格式不对：缺少 items 数组')
-  }
-}
-
-function pruneSnapshots(db: DatabaseSync): void {
-  const rows = db.prepare('SELECT at, item_count FROM vocab_snapshots ORDER BY at ASC').all()
-  if (rows.length <= SNAP_KEEP + 1) return
-  const keep = new Set<string>(rows.slice(-SNAP_KEEP).map((r) => String(r.at)))
-  let largest: (typeof rows)[number] | undefined = rows[0]
-  for (const r of rows) {
-    if (Number(r.item_count) > Number(largest?.item_count ?? 0)) largest = r
-  }
-  if (largest) keep.add(String(largest.at))
-  const del = db.prepare('DELETE FROM vocab_snapshots WHERE at = ?')
-  for (const r of rows) {
-    if (!keep.has(String(r.at))) del.run(String(r.at))
   }
 }
 
@@ -356,11 +325,14 @@ export function openStore(dbPath: string): Store | null {
     }
     /** GET /vocab 的组装 JSON 缓存；规范化表按 updatedAt/count 变更后自动失效。 */
     let vocabJsonCache: { updatedAt: string; count: number; json: string } | null = null
+    let closed = false
+    const scheduleVocabSnapshot = createVocabDeltaSnapshotScheduler(db, () => closed).schedule
 
     const store: Store = {
       path: dbPath,
       db,
       close() {
+        closed = true
         try {
           // 走之前把 WAL 并回主库并截断：PASSIVE checkpoint 只「并」不「缩」，
           // 一次保存就是 16MB，留着一次就是几十 MB（本库实测 51MB）。
@@ -473,26 +445,9 @@ export function openStore(dbPath: string): Store | null {
           return applyVocabDelta(db, delta, at)
         })
 
-        // 快照节流：没有快照或距上一版 ≥ 10 分钟才组装整库压一份。
-        try {
-          const last = db.prepare('SELECT at FROM vocab_snapshots ORDER BY at DESC LIMIT 1').get()
-          const lastMs = last ? Date.parse(String(last.at).slice(0, 24)) : NaN
-          if (!Number.isFinite(lastMs) || Date.now() - lastMs >= SNAPSHOT_MIN_INTERVAL_MS) {
-            const snapshotJson = JSON.stringify(readVocabLibrary(db))
-            const packed = await gzipAsync(Buffer.from(snapshotJson, 'utf8'), { level: 6 })
-            tx(db, () => {
-              const nowLast = db.prepare('SELECT at FROM vocab_snapshots ORDER BY at DESC LIMIT 1').get()
-              if (nowLast && String(nowLast.at) === (last ? String(last.at) : '')) {
-                db.prepare(
-                  'INSERT OR REPLACE INTO vocab_snapshots (at, payload, item_count) VALUES (?, ?, ?)',
-                ).run(nextSnapshotAt(db), packed, out.count)
-                pruneSnapshots(db)
-              }
-            })
-          }
-        } catch (e) {
-          console.warn('[sqlite] 词库增量快照失败：', e instanceof Error ? e.message : e)
-        }
+        // 快照节流 + 后台执行：没有快照或距上一版 ≥ 30 分钟才补一版；
+        // 不 await，避免 PATCH 请求被整库组装/JSON.stringify/gzip 拖出 2–4s 尖刺。
+        scheduleVocabSnapshot()
         try {
           db.exec('PRAGMA wal_checkpoint(PASSIVE)')
         } catch {

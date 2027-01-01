@@ -215,7 +215,7 @@ describe('schema v18：词库规范化与 delta', () => {
     expect(store.loadVocab()).toEqual(baseLib())
   })
 
-  it('delta 快照节流：连续 20 次保存不新增快照；距上次超过 10 分钟才补一版', async () => {
+  it('delta 快照节流且后台执行：连续 20 次保存不新增快照；超过 30 分钟才在请求返回后补一版', async () => {
     const store = mustOpen(tempDb())
     let rev = (await store.saveVocab(baseLib())).updatedAt
     expect(store.listSnapshots()).toHaveLength(1)
@@ -229,7 +229,7 @@ describe('schema v18：词库规范化与 delta', () => {
     }
     expect(store.listSnapshots()).toHaveLength(1)
 
-    // 把唯一快照的时间挪到 20 分钟前，下一次 delta 应该补一版最新状态
+    // 把唯一快照的时间挪到很久以前，下一次 delta 触发后台快照
     store.db
       .prepare('UPDATE vocab_snapshots SET at = ?')
       .run('2020-01-01T00:00:00.000Z')
@@ -237,13 +237,18 @@ describe('schema v18：词库规范化与 delta', () => {
       { upserts: [item('alpha', 'after-interval')], removes: [] },
       { baseUpdatedAt: rev },
     )
+    // PATCH 请求返回时后台任务还没跑（setImmediate），不能把整库快照算进响应耗时
+    expect(store.listSnapshots()).toHaveLength(1)
+    const deadline = Date.now() + 2000
+    while (store.listSnapshots().length < 2 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
     const snaps = store.listSnapshots()
     expect(snaps).toHaveLength(2)
-    const latest = snaps.find((s) => s.at === out.updatedAt || s.at > '2020-01-01T00:00:00.000Z')
-    expect(latest).toBeTruthy()
     const newestKey = snaps.map((s) => s.at).sort().at(-1) as string
     const snapLib = store.loadSnapshot(newestKey) as Lib
     expect(snapLib.items[0]?.meaning).toBe('after-interval')
+    expect(out.updatedAt).toBeTruthy()
   })
 })
 
