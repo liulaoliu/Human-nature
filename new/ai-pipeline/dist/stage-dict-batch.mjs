@@ -1441,11 +1441,94 @@ async function saveLibrary(lib, base) {
   if (!r.ok) throw new Error(`PUT /vocab failed ${r.status} ${r.text.slice(0, 300)}`);
   return String(r.body?.updatedAt ?? "");
 }
+function canonicalizeForDelta(prev, next) {
+  const keyOfItem = (x) => typeof x?.id === "string" && x.id ? x.id : null;
+  const keyOfEntry = (x) => typeof x?.articleId === "string" && x.articleId && typeof x?.lemma === "string" && x.lemma ? x.articleId + "\0" + x.lemma : null;
+  const keyOfTomb = (x) => typeof x?.key === "string" && x.key ? x.key : null;
+  const reorder = (pa, nb, keyOf) => {
+    if (!Array.isArray(nb)) return nb;
+    const prevPos = /* @__PURE__ */ new Map();
+    if (Array.isArray(pa)) {
+      pa.forEach((x, i) => {
+        const k = keyOf(x);
+        if (k && !prevPos.has(k)) prevPos.set(k, i);
+      });
+    }
+    const seen = /* @__PURE__ */ new Set();
+    const kept = [];
+    const fresh = [];
+    for (const x of nb) {
+      const k = keyOf(x);
+      if (k) {
+        if (seen.has(k)) continue;
+        seen.add(k);
+      }
+      if (k && prevPos.has(k)) kept.push(x);
+      else fresh.push(x);
+    }
+    kept.sort((a, b) => prevPos.get(keyOf(a)) - prevPos.get(keyOf(b)));
+    return [...kept, ...fresh];
+  };
+  const out = { ...next, items: reorder(prev?.items, next.items, keyOfItem) };
+  if ("articleEntries" in next) out.articleEntries = reorder(prev?.articleEntries, next.articleEntries, keyOfEntry);
+  if ("tombstones" in next) out.tombstones = reorder(prev?.tombstones, next.tombstones, keyOfTomb);
+  return out;
+}
 async function saveLibrarySmart(prev, next, base) {
   const t0 = Date.now();
   const prevCompact = compactSentenceTexts(prev);
-  const nextCompact = compactSentenceTexts(next);
+  const nextCompact = canonicalizeForDelta(prevCompact, compactSentenceTexts(next));
   const delta = diffVocabLibraries(prevCompact, nextCompact);
+  if (!delta) {
+    const p = prevCompact;
+    const n = nextCompact;
+    const KNOWN = /* @__PURE__ */ new Set(["schemaVersion", "items", "articleEntries", "sentenceTexts", "tombstones"]);
+    const unkP = Object.keys(p).filter((k) => !KNOWN.has(k));
+    const unkN = Object.keys(n).filter((k) => !KNOWN.has(k));
+    const presDiff = ["articleEntries", "sentenceTexts", "tombstones"].filter((k) => k in p !== k in n);
+    const nullIdsP = (p.items ?? []).filter((it) => !it?.id).length;
+    const nullIdsN = (n.items ?? []).filter((it) => !it?.id).length;
+    const orderIssue = (a, b, keyOf) => {
+      const ka = a.map(keyOf);
+      const kb = b.map(keyOf);
+      const prevSet = new Set(ka);
+      const nextSet = new Set(kb);
+      const expected = [...ka.filter((k) => nextSet.has(k)), ...kb.filter((k) => !prevSet.has(k))];
+      const dupA = ka.length - new Set(ka).size;
+      const dupB = kb.length - new Set(kb).size;
+      let first = -1;
+      for (let i = 0; i < Math.max(expected.length, kb.length); i++) {
+        if (expected[i] !== kb[i]) {
+          first = i;
+          break;
+        }
+      }
+      if (first < 0) return `ok(len=${kb.length},dupA=${dupA},dupB=${dupB})`;
+      return `mismatch@${first} expected=${expected[first]} actual=${kb[first]} dupA=${dupA} dupB=${dupB}`;
+    };
+    console.error(
+      "[vocab] delta null: " + JSON.stringify({
+        unkP,
+        unkN,
+        schemaP: p.schemaVersion,
+        schemaN: n.schemaVersion,
+        presDiff,
+        nullIdsP,
+        nullIdsN,
+        itemsP: p.items?.length,
+        itemsN: n.items?.length,
+        entriesP: p.articleEntries?.length,
+        entriesN: n.articleEntries?.length,
+        itemsOrder: orderIssue(p.items ?? [], n.items ?? [], (x) => String(x?.id)),
+        entriesOrder: orderIssue(
+          p.articleEntries ?? [],
+          n.articleEntries ?? [],
+          (x) => String(x?.articleId) + "\0" + String(x?.lemma)
+        ),
+        tombsOrder: orderIssue(p.tombstones ?? [], n.tombstones ?? [], (x) => String(x?.key))
+      })
+    );
+  }
   if (delta) {
     const r = await http(`${API}/vocab/delta`, {
       method: "PATCH",

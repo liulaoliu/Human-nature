@@ -26,6 +26,8 @@ import { dedupeLibrary } from '../../src/core/vocab'
 import { lemmaOf, normalizeWord } from '../../src/core/vocab/word'
 import { wordSpans } from '../../src/core/wordSelect'
 import { articleKey as articleKeyOf } from '../../src/core/docSignature'
+import { dictionary } from '../../src/adapters/dictionary'
+import { resolveWord } from '../../src/core/ecdict'
 
 function itemsFromWords(sentences: any[], words: string[], via: string): any[] {
   return words.map((w) => {
@@ -141,13 +143,29 @@ export async function applyRound(book: string, idx: number, round: number): Prom
     // P8-E: cap at 30 words per article even if the AI returned more lines.
     const combinedAuto: string[] = []
     const MAX_AUTO_WORDS = 30
+    // Lookup 应用器会把词归一成词典 lemma（resolveWord）；若 auto_vocab 先用原词形建档，
+    // 随后的 lookup 会把已有词条的 id 从 vocab:<词形> 原地改成 vocab:<lemma>，
+    // 破坏 diff 的「保留项顺序不变」规则 → diff 为 null → 每轮退回 10s+ 整库 PUT。
+    // 这里先把表格第 1 列统一成词典 lemma，让 markWord 与 lookup 得到同一个 id。
+    const dictNow = dictionary()
+    const normWord = (w: string): string => {
+      const hit = dictNow ? resolveWord(dictNow, w) : null
+      return hit?.lemma ?? w
+    }
     const resultsForApply = resultsFile.results.map((r: any) => {
       if (r.task === 'auto_vocab' && typeof r.raw === 'string' && r.raw.includes('|')) {
-        const table = r.raw
+        const lines = r.raw
           .split(/\r?\n/)
           .map((line) => line.trim())
           .filter((line) => line.includes('|'))
           .slice(0, MAX_AUTO_WORDS)
+        const table = lines
+          .map((line) => {
+            const parts = line.split('|')
+            const w0 = parts[0].trim().replace(/^[\s\-*•\d.]+/, '')
+            const okWord = /^[A-Za-z][A-Za-z'\- ]*$/.test(w0)
+            return [okWord ? normWord(w0) : parts[0].trim(), ...parts.slice(1)].join(' | ')
+          })
           .join('\n')
         combinedAuto.push(table)
         const words = table

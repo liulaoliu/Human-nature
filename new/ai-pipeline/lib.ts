@@ -118,11 +118,106 @@ export interface SmartSaveResult {
  * `shouldSendVocabDelta` 的客户端阈值——实测标词表一轮 30–60 词条常超阈值而回退 full PUT，耗时 ~15s），
  * 仅 diff 为空（结构不兼容）或 PATCH 非 2xx 时回退整库 PUT。prev 必须是本次修改前的 hydrated 库（与 base 版本对应）。
  */
+/**
+ * 把 next 的数组顺序规整成「prev 里已有的条目保持 prev 顺序 + 新条目按 next 顺序追加到末尾」，
+ * 让 diffVocabLibraries 能产出合法 delta。应用器偶尔会把旧条目原位改 id/lemma（如语言点词条
+ * 被 lookup 升级成单词）或出现重复 key，diff 会因顺序不满足而返回 null → 退回整库 PUT。
+ * 这里只重排数组，不增删字段；重复 key 保留首次出现。
+ */
+function canonicalizeForDelta(prev: any, next: any): any {
+  const keyOfItem = (x: any): string | null => (typeof x?.id === 'string' && x.id ? x.id : null)
+  const keyOfEntry = (x: any): string | null =>
+    typeof x?.articleId === 'string' && x.articleId && typeof x?.lemma === 'string' && x.lemma
+      ? x.articleId + '\u0000' + x.lemma
+      : null
+  const keyOfTomb = (x: any): string | null => (typeof x?.key === 'string' && x.key ? x.key : null)
+  const reorder = (pa: any, nb: any, keyOf: (x: any) => string | null): any => {
+    if (!Array.isArray(nb)) return nb
+    const prevPos = new Map<string, number>()
+    if (Array.isArray(pa)) {
+      pa.forEach((x: any, i: number) => {
+        const k = keyOf(x)
+        if (k && !prevPos.has(k)) prevPos.set(k, i)
+      })
+    }
+    const seen = new Set<string>()
+    const kept: any[] = []
+    const fresh: any[] = []
+    for (const x of nb) {
+      const k = keyOf(x)
+      if (k) {
+        if (seen.has(k)) continue
+        seen.add(k)
+      }
+      if (k && prevPos.has(k)) kept.push(x)
+      else fresh.push(x)
+    }
+    kept.sort((a, b) => (prevPos.get(keyOf(a) as string) as number) - (prevPos.get(keyOf(b) as string) as number))
+    return [...kept, ...fresh]
+  }
+  const out: any = { ...next, items: reorder(prev?.items, next.items, keyOfItem) }
+  if ('articleEntries' in next) out.articleEntries = reorder(prev?.articleEntries, next.articleEntries, keyOfEntry)
+  if ('tombstones' in next) out.tombstones = reorder(prev?.tombstones, next.tombstones, keyOfTomb)
+  return out
+}
+
 export async function saveLibrarySmart(prev: VocabLibrary, next: VocabLibrary, base: string): Promise<SmartSaveResult> {
   const t0 = Date.now()
   const prevCompact = compactSentenceTexts(prev)
-  const nextCompact = compactSentenceTexts(next)
+  const nextCompact = canonicalizeForDelta(prevCompact, compactSentenceTexts(next))
   const delta = diffVocabLibraries(prevCompact, nextCompact)
+  if (!delta) {
+    // 诊断：diff 为空时说明哪些检查没通过（仅 stderr，便于排查退回整库 PUT 的原因）
+    const p: any = prevCompact
+    const n: any = nextCompact
+    const KNOWN = new Set(['schemaVersion', 'items', 'articleEntries', 'sentenceTexts', 'tombstones'])
+    const unkP = Object.keys(p).filter((k) => !KNOWN.has(k))
+    const unkN = Object.keys(n).filter((k) => !KNOWN.has(k))
+    const presDiff = ['articleEntries', 'sentenceTexts', 'tombstones'].filter((k) => (k in p) !== (k in n))
+    const nullIdsP = (p.items ?? []).filter((it: any) => !it?.id).length
+    const nullIdsN = (n.items ?? []).filter((it: any) => !it?.id).length
+    const orderIssue = (a: any[], b: any[], keyOf: (x: any) => string): string => {
+      const ka = a.map(keyOf)
+      const kb = b.map(keyOf)
+      const prevSet = new Set(ka)
+      const nextSet = new Set(kb)
+      const expected = [...ka.filter((k) => nextSet.has(k)), ...kb.filter((k) => !prevSet.has(k))]
+      const dupA = ka.length - new Set(ka).size
+      const dupB = kb.length - new Set(kb).size
+      let first = -1
+      for (let i = 0; i < Math.max(expected.length, kb.length); i++) {
+        if (expected[i] !== kb[i]) {
+          first = i
+          break
+        }
+      }
+      if (first < 0) return `ok(len=${kb.length},dupA=${dupA},dupB=${dupB})`
+      return `mismatch@${first} expected=${expected[first]} actual=${kb[first]} dupA=${dupA} dupB=${dupB}`
+    }
+    console.error(
+      '[vocab] delta null: ' +
+        JSON.stringify({
+          unkP,
+          unkN,
+          schemaP: p.schemaVersion,
+          schemaN: n.schemaVersion,
+          presDiff,
+          nullIdsP,
+          nullIdsN,
+          itemsP: p.items?.length,
+          itemsN: n.items?.length,
+          entriesP: p.articleEntries?.length,
+          entriesN: n.articleEntries?.length,
+          itemsOrder: orderIssue(p.items ?? [], n.items ?? [], (x: any) => String(x?.id)),
+          entriesOrder: orderIssue(
+            p.articleEntries ?? [],
+            n.articleEntries ?? [],
+            (x: any) => String(x?.articleId) + '\u0000' + String(x?.lemma),
+          ),
+          tombsOrder: orderIssue(p.tombstones ?? [], n.tombstones ?? [], (x: any) => String(x?.key)),
+        }),
+    )
+  }
   if (delta) {
     const r = await http(`${API}/vocab/delta`, {
       method: 'PATCH',
