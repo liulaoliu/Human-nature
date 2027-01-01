@@ -13,6 +13,7 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSy
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_BATCH } from './pure.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
@@ -20,7 +21,8 @@ process.chdir(ROOT);
 
 const argv = process.argv.slice(2);
 let QUOTA = 300;
-let BATCH = 1;
+// P9-A: prefetch several articles per run so one agent turn can author several articles.
+let BATCH = DEFAULT_BATCH;
 const rest = [];
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -147,7 +149,7 @@ function ensureBundles() {
   if (!need) {
     try {
       const bt = statSync(BUNDLE_ADVANCE).mtimeMs;
-      for (const s of ['lib.ts', 'lock.ts', 'stage-advance.ts', 'stage-apply.ts', 'stage-jobs.ts', 'stage-dict.ts', 'stage-dict-batch.ts']) {
+      for (const s of ['lib.ts', 'lock.ts', 'pure.mjs', 'stage-advance.ts', 'stage-apply.ts', 'stage-jobs.ts', 'stage-dict.ts', 'stage-dict-batch.ts']) {
         if (statSync(join('new/ai-pipeline', s)).mtimeMs > bt) { need = true; break; }
       }
     } catch { need = true; }
@@ -307,7 +309,7 @@ if (q0.sentences >= QUOTA) {
 }
 
 // 2) 逐篇推进（正文优先、短篇先做，非正文后置；今日句数到配额就停，大篇可跨日续跑）
-// P8-C：--batch=N 时，在遇到待作答后继续为接下来的 N-1 篇（配额范围内）预生成 round-1 jobs，
+// P8-C/P9-A：--batch=N（默认 4）时，在遇到待作答后继续为接下来的 N-1 篇（配额范围内）预生成 round-1 jobs，
 // 这样 AI agent 一个回合可写完多篇 raw，下次运行一次性连续 apply。
 const ordered = orderArticles(articles);
 let stop = false;
@@ -355,4 +357,21 @@ if (allDone) {
   console.log(`\n🎉 BOOK DONE：${book} 全 ${articles.length} 篇完成；进度表与 QA 已刷新：new/reading-progress/pipeline-progress.md`);
 } else if (!stop) {
   console.log('\n已推进到当前可自动处理的上限。');
+}
+
+// P9-F：当前书快做完时，后台预导入下一本书并预跑离线挑词（不阻塞当前回合）。
+try {
+  const remaining = articles.filter((a) => !readState(a.index)?.stages?.done).length;
+  if (!allDone && remaining <= 30) {
+    const logDir = join('new/ai-pipeline/work');
+    mkdirSync(logDir, { recursive: true });
+    const { spawn } = await import('node:child_process');
+    const child = spawn(process.execPath, ['new/ai-pipeline/prefetch-next.mjs', book], {
+      cwd: ROOT, detached: true, stdio: 'ignore',
+    });
+    child.unref();
+    console.log(`[prefetch] 已后台启动下一本预导入/预挑词（日志 new/ai-pipeline/work/prefetch-next.log），剩余本册 ${remaining} 篇`);
+  }
+} catch (e) {
+  console.error('[prefetch] 启动失败：' + (e?.message || e));
 }

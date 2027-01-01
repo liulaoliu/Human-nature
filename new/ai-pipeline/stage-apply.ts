@@ -28,6 +28,7 @@ import { wordSpans } from '../../src/core/wordSelect'
 import { articleKey as articleKeyOf } from '../../src/core/docSignature'
 import { dictionary } from '../../src/adapters/dictionary'
 import { resolveWord } from '../../src/core/ecdict'
+import { extractAutoVocabTable, MAX_AUTO_WORDS } from './pure.mjs'
 
 function itemsFromWords(sentences: any[], words: string[], via: string): any[] {
   return words.map((w) => {
@@ -142,7 +143,6 @@ export async function applyRound(book: string, idx: number, round: number): Prom
     // the full table through the app's lookup handler to fill IPA / meaning / example.
     // P8-E: cap at 30 words per article even if the AI returned more lines.
     const combinedAuto: string[] = []
-    const MAX_AUTO_WORDS = 30
     // Lookup 应用器会把词归一成词典 lemma（resolveWord）；若 auto_vocab 先用原词形建档，
     // 随后的 lookup 会把已有词条的 id 从 vocab:<词形> 原地改成 vocab:<lemma>，
     // 破坏 diff 的「保留项顺序不变」规则 → diff 为 null → 每轮退回 10s+ 整库 PUT。
@@ -154,25 +154,8 @@ export async function applyRound(book: string, idx: number, round: number): Prom
     }
     const resultsForApply = resultsFile.results.map((r: any) => {
       if (r.task === 'auto_vocab' && typeof r.raw === 'string' && r.raw.includes('|')) {
-        const lines = r.raw
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter((line) => line.includes('|'))
-          .slice(0, MAX_AUTO_WORDS)
-        const table = lines
-          .map((line) => {
-            const parts = line.split('|')
-            const w0 = parts[0].trim().replace(/^[\s\-*•\d.]+/, '')
-            const okWord = /^[A-Za-z][A-Za-z'\- ]*$/.test(w0)
-            return [okWord ? normWord(w0) : parts[0].trim(), ...parts.slice(1)].join(' | ')
-          })
-          .join('\n')
+        const { table, words } = extractAutoVocabTable(r.raw, { maxWords: MAX_AUTO_WORDS, normWord })
         combinedAuto.push(table)
-        const words = table
-          .split(/\r?\n/)
-          .map((line) => line.split('|')[0].trim().replace(/^[\s\-*•\d.]+/, ''))
-          .filter((w) => /^[A-Za-z][A-Za-z'\- ]*$/.test(w))
-          .join('\n')
         return { ...r, raw: words }
       }
       return r

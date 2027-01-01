@@ -19,17 +19,15 @@ import { buildLanguagePrompt } from '../../src/core/language'
 import { articleEntryViews } from '../../src/core/articleVocab'
 import { articleKey as articleKeyOf } from '../../src/core/docSignature'
 import type { AiJob, AiJobsInput } from '../../src/core/aiPackage'
+import { MERGED_CHUNK, roundSentenceLimit, isHeadingOnly, buildAutoVocabPrompt } from './pure.mjs'
 
-// P4-②/P8: the app builds translate / language jobs in 6-sentence chunks. For the
-// headless pipeline, merge consecutive same-task chunks into 24-sentence jobs to
-// reduce the number of prompt files; each round is further capped at
-// ROUND_SENTENCE_LIMIT sentences per task (default 240) so a huge article (e.g.
-// 1884-sentence FOOTNOTES) can be authored/applied across several rounds and days.
-const MERGED_CHUNK = 24
-const ROUND_SENTENCE_LIMIT = (() => {
-  const n = Number(process.env.ROUND_SENTENCE_LIMIT ?? '240')
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 240
-})()
+// P4-②/P8/P9-C: the app builds translate / language jobs in 6-sentence chunks. For the
+// headless pipeline, merge consecutive same-task chunks into MERGED_CHUNK-sentence jobs
+// (48 by default, was 24) to reduce the number of prompt files; each round is further
+// capped at ROUND_SENTENCE_LIMIT sentences per task (default 120, was 240) so a huge
+// article can be authored/applied across several rounds and a single response stays
+// safely inside the model's output budget.
+const ROUND_SENTENCE_LIMIT = roundSentenceLimit(process.env)
 
 function mergeSentenceJobs(jobs: AiJob[], sentences: any[], sentenceLimit = 0): AiJob[] {
   const posOf = new Map<string, number>()
@@ -140,20 +138,13 @@ export async function buildJobsRound(
   if (LITE) {
     state.stages.lite = true
     const fullText = doc.sentences.map((s: any) => s.text).join(' ')
+    // P9-B: heading / table-of-contents style articles only ask for 8-12 words.
+    const headingOnly = isHeadingOnly(doc.sentences as any[])
+    state.stages.headingOnly = headingOnly
     for (const j of jobs) {
       if (j.task !== 'auto_vocab') continue
       j.label = '自动标词+释义（cet6）'
-      j.prompt = [
-        'Read the article below and pick 20-30 English words that a CET-6 level learner would likely find unfamiliar and worth learning (content words; skip proper names unless culturally important).',
-        'Output ONE word per line, NO header, NO numbering, NO extra commentary, in EXACTLY this pipe-separated format (7 columns):',
-        'word | /IPA/ | pos | Chinese meaning | a short phrase or clause from the article containing the word — 中文 | an example sentence in English — 中文翻译 | a short English definition',
-        'Example:',
-        'mitigate | /ˈmɪtɪɡeɪt/ | v. | 减轻；缓和 | to mitigate the damage — 减轻损害 | The new law mitigated the crisis. — 新法律缓和了危机。 | to make something less harmful',
-        'Rules: column 1 is the bare word as it appears in the article; column 5 quotes the context from the article with a Chinese gloss; column 6 is an English example with Chinese translation; column 7 is a brief English definition.',
-        '',
-        'ARTICLE:',
-        fullText,
-      ].join('\n')
+      j.prompt = buildAutoVocabPrompt({ headingOnly, fullText })
     }
   }
   const articleKey = articleKeyOf(id, doc.sentences)

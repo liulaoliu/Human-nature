@@ -2002,28 +2002,32 @@ async function main() {
     indices = only.split(",").map((s) => Number(s.trim())).filter((n) => n > 0);
   } else {
     const dir = path3.join(STATE_DIR, book);
+    const all = [];
     if (existsSync2(dir)) {
-      const all = readdirSync(dir).filter((f) => /^\d+\.json$/.test(f)).map((f) => Number(f.slice(0, -5))).sort((a, b) => a - b);
-      const mp = path3.join("new", "reading-progress", book + ".json");
-      let manifestIdx = [];
-      try {
-        const bm = JSON.parse(readFileSync(mp, "utf8").replace(/^\uFEFF/, ""));
-        manifestIdx = (bm.manifest || []).map((e) => Number(e.index));
-      } catch {
+      for (const f of readdirSync(dir)) {
+        if (/^\d+\.json$/.test(f)) all.push(Number(f.slice(0, -5)));
       }
-      for (const i of manifestIdx) if (!all.includes(i)) all.push(i);
-      all.sort((a, b) => a - b);
-      for (const i of all) {
-        const stPath = path3.join(dir, String(i).padStart(3, "0") + ".json");
-        if (existsSync2(stPath)) {
-          try {
-            const st = JSON.parse(readFileSync(stPath, "utf8"));
-            if (st?.stages?.dict || st?.stages?.done) continue;
-          } catch {
-          }
+    }
+    const mp = path3.join("new", "reading-progress", book + ".json");
+    try {
+      const bm = JSON.parse(readFileSync(mp, "utf8").replace(/^\uFEFF/, ""));
+      for (const e of bm.manifest || []) {
+        const i = Number(e.index);
+        if (i > 0 && !all.includes(i)) all.push(i);
+      }
+    } catch {
+    }
+    all.sort((a, b) => a - b);
+    for (const i of all) {
+      const stPath = path3.join(dir, String(i).padStart(3, "0") + ".json");
+      if (existsSync2(stPath)) {
+        try {
+          const st = JSON.parse(readFileSync(stPath, "utf8"));
+          if (st?.stages?.dict || st?.stages?.done) continue;
+        } catch {
         }
-        indices.push(i);
       }
+      indices.push(i);
     }
   }
   if (!indices.length) {

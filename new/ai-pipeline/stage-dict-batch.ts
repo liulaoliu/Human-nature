@@ -198,32 +198,33 @@ async function main() {
   if (only) {
     indices = only.split(',').map((s) => Number(s.trim())).filter((n) => n > 0)
   } else {
-    // From state dir: all articles without stages.dict
+    // From state dir + manifest: all articles without stages.dict.
+    // A freshly imported book has no state dir yet, so the manifest is the source of truth.
     const dir = path.join(STATE_DIR, book)
+    const all: number[] = []
     if (existsSync(dir)) {
-      const all = readdirSync(dir)
-        .filter((f) => /^\d+\.json$/.test(f))
-        .map((f) => Number(f.slice(0, -5)))
-        .sort((a, b) => a - b)
-      // also include manifest entries that have no state yet
-      const mp = path.join('new', 'reading-progress', book + '.json')
-      let manifestIdx: number[] = []
-      try {
-        const bm = JSON.parse(readFileSync(mp, 'utf8').replace(/^\uFEFF/, ''))
-        manifestIdx = (bm.manifest || []).map((e: any) => Number(e.index))
-      } catch {}
-      for (const i of manifestIdx) if (!all.includes(i)) all.push(i)
-      all.sort((a, b) => a - b)
-      for (const i of all) {
-        const stPath = path.join(dir, String(i).padStart(3, '0') + '.json')
-        if (existsSync(stPath)) {
-          try {
-            const st = JSON.parse(readFileSync(stPath, 'utf8'))
-            if (st?.stages?.dict || st?.stages?.done) continue
-          } catch {}
-        }
-        indices.push(i)
+      for (const f of readdirSync(dir)) {
+        if (/^\d+\.json$/.test(f)) all.push(Number(f.slice(0, -5)))
       }
+    }
+    const mp = path.join('new', 'reading-progress', book + '.json')
+    try {
+      const bm = JSON.parse(readFileSync(mp, 'utf8').replace(/^\uFEFF/, ''))
+      for (const e of bm.manifest || []) {
+        const i = Number(e.index)
+        if (i > 0 && !all.includes(i)) all.push(i)
+      }
+    } catch {}
+    all.sort((a, b) => a - b)
+    for (const i of all) {
+      const stPath = path.join(dir, String(i).padStart(3, '0') + '.json')
+      if (existsSync(stPath)) {
+        try {
+          const st = JSON.parse(readFileSync(stPath, 'utf8'))
+          if (st?.stages?.dict || st?.stages?.done) continue
+        } catch {}
+      }
+      indices.push(i)
     }
   }
   if (!indices.length) {

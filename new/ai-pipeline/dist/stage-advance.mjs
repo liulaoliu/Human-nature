@@ -4240,12 +4240,58 @@ function articleKey(identity, sentences) {
   return `${identity}@${docSignature(sentences)}`;
 }
 
+// new/ai-pipeline/pure.mjs
+var MERGED_CHUNK = 48;
+var DEFAULT_ROUND_SENTENCE_LIMIT = 120;
+var MAX_AUTO_WORDS = 30;
+var AUTO_PICK_NORMAL = "20-30";
+var AUTO_PICK_HEADING = "8-12";
+function roundSentenceLimit(env = {}) {
+  const n = Number(env.ROUND_SENTENCE_LIMIT ?? DEFAULT_ROUND_SENTENCE_LIMIT);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_ROUND_SENTENCE_LIMIT;
+}
+function isHeadingOnly(sentences = []) {
+  const texts = sentences.map((s) => String(s?.text ?? "").trim()).filter(Boolean);
+  if (!texts.length) return false;
+  const secMarks = texts.filter((t) => /^§\s*\d+[A-Za-z]?\.?$/.test(t)).length;
+  if (secMarks / texts.length >= 0.2) return true;
+  if (texts.length <= 12) {
+    const words = texts.reduce((n, t) => n + t.split(/\s+/).filter(Boolean).length, 0) / texts.length;
+    if (words <= 5) return true;
+  }
+  return false;
+}
+function autoPickRange(headingOnly) {
+  return headingOnly ? AUTO_PICK_HEADING : AUTO_PICK_NORMAL;
+}
+function buildAutoVocabPrompt2({ headingOnly = false, fullText = "" } = {}) {
+  const range = autoPickRange(headingOnly);
+  return [
+    `Read the article below and pick ${range} English words that a CET-6 level learner would likely find unfamiliar and worth learning (content words; skip proper names unless culturally important).`,
+    "Output ONE word per line, NO header, NO numbering, NO extra commentary, in EXACTLY this pipe-separated format (7 columns):",
+    "word | /IPA/ | pos | Chinese meaning | a short phrase or clause from the article containing the word \u2014 \u4E2D\u6587 | an example sentence in English \u2014 \u4E2D\u6587\u7FFB\u8BD1 | a short English definition",
+    "Example:",
+    "mitigate | /\u02C8m\u026At\u026A\u0261e\u026At/ | v. | \u51CF\u8F7B\uFF1B\u7F13\u548C | to mitigate the damage \u2014 \u51CF\u8F7B\u635F\u5BB3 | The new law mitigated the crisis. \u2014 \u65B0\u6CD5\u5F8B\u7F13\u548C\u4E86\u5371\u673A\u3002 | to make something less harmful",
+    "Rules: column 1 is the bare word as it appears in the article; column 5 quotes the context from the article with a Chinese gloss; column 6 is an English example with Chinese translation; column 7 is a brief English definition.",
+    "",
+    "ARTICLE:",
+    fullText
+  ].join("\n");
+}
+function extractAutoVocabTable(raw, { maxWords = MAX_AUTO_WORDS, normWord = (w) => w } = {}) {
+  const tableLines = String(raw ?? "").split(/\r?\n/).map((line) => line.trim()).filter((line) => line.includes("|")).slice(0, maxWords);
+  const table = tableLines.map((line) => {
+    const parts = line.split("|");
+    const w0 = parts[0].trim().replace(/^[\s\-*•\d.]+/, "");
+    const okWord = /^[A-Za-z][A-Za-z'\- ]*$/.test(w0);
+    return [okWord ? normWord(w0) : parts[0].trim(), ...parts.slice(1)].join(" | ");
+  }).join("\n");
+  const words = table.split(/\r?\n/).map((line) => line.split("|")[0].trim().replace(/^[\s\-*•\d.]+/, "")).filter((w) => /^[A-Za-z][A-Za-z'\- ]*$/.test(w)).join("\n");
+  return { table, words, lines: tableLines.length };
+}
+
 // new/ai-pipeline/stage-jobs.ts
-var MERGED_CHUNK = 24;
-var ROUND_SENTENCE_LIMIT = (() => {
-  const n = Number(process.env.ROUND_SENTENCE_LIMIT ?? "240");
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 240;
-})();
+var ROUND_SENTENCE_LIMIT = roundSentenceLimit(process.env);
 function mergeSentenceJobs(jobs, sentences, sentenceLimit = 0) {
   const posOf = /* @__PURE__ */ new Map();
   const byId = /* @__PURE__ */ new Map();
@@ -4322,20 +4368,12 @@ async function buildJobsRound(book, idx, round, opts = {}) {
   if (LITE) {
     state.stages.lite = true;
     const fullText = doc.sentences.map((s) => s.text).join(" ");
+    const headingOnly = isHeadingOnly(doc.sentences);
+    state.stages.headingOnly = headingOnly;
     for (const j of jobs) {
       if (j.task !== "auto_vocab") continue;
       j.label = "\u81EA\u52A8\u6807\u8BCD+\u91CA\u4E49\uFF08cet6\uFF09";
-      j.prompt = [
-        "Read the article below and pick 20-30 English words that a CET-6 level learner would likely find unfamiliar and worth learning (content words; skip proper names unless culturally important).",
-        "Output ONE word per line, NO header, NO numbering, NO extra commentary, in EXACTLY this pipe-separated format (7 columns):",
-        "word | /IPA/ | pos | Chinese meaning | a short phrase or clause from the article containing the word \u2014 \u4E2D\u6587 | an example sentence in English \u2014 \u4E2D\u6587\u7FFB\u8BD1 | a short English definition",
-        "Example:",
-        "mitigate | /\u02C8m\u026At\u026A\u0261e\u026At/ | v. | \u51CF\u8F7B\uFF1B\u7F13\u548C | to mitigate the damage \u2014 \u51CF\u8F7B\u635F\u5BB3 | The new law mitigated the crisis. \u2014 \u65B0\u6CD5\u5F8B\u7F13\u548C\u4E86\u5371\u673A\u3002 | to make something less harmful",
-        "Rules: column 1 is the bare word as it appears in the article; column 5 quotes the context from the article with a Chinese gloss; column 6 is an English example with Chinese translation; column 7 is a brief English definition.",
-        "",
-        "ARTICLE:",
-        fullText
-      ].join("\n");
+      j.prompt = buildAutoVocabPrompt2({ headingOnly, fullText });
     }
   }
   const articleKey2 = articleKey(id, doc.sentences);
@@ -5188,7 +5226,6 @@ async function applyRound(book, idx, round) {
     });
     const applyFn = (task, raw, askedWords, askedIds, meta) => createApplyTaskResult(buildParams())(task, raw, askedWords, askedIds, meta);
     const combinedAuto = [];
-    const MAX_AUTO_WORDS = 30;
     const dictNow = dictionary();
     const normWord = (w) => {
       const hit = dictNow ? resolveWord(dictNow, w) : null;
@@ -5196,15 +5233,8 @@ async function applyRound(book, idx, round) {
     };
     const resultsForApply = resultsFile.results.map((r) => {
       if (r.task === "auto_vocab" && typeof r.raw === "string" && r.raw.includes("|")) {
-        const lines = r.raw.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.includes("|")).slice(0, MAX_AUTO_WORDS);
-        const table = lines.map((line) => {
-          const parts = line.split("|");
-          const w0 = parts[0].trim().replace(/^[\s\-*•\d.]+/, "");
-          const okWord = /^[A-Za-z][A-Za-z'\- ]*$/.test(w0);
-          return [okWord ? normWord(w0) : parts[0].trim(), ...parts.slice(1)].join(" | ");
-        }).join("\n");
+        const { table, words } = extractAutoVocabTable(r.raw, { maxWords: MAX_AUTO_WORDS, normWord });
         combinedAuto.push(table);
-        const words = table.split(/\r?\n/).map((line) => line.split("|")[0].trim().replace(/^[\s\-*•\d.]+/, "")).filter((w) => /^[A-Za-z][A-Za-z'\- ]*$/.test(w)).join("\n");
         return { ...r, raw: words };
       }
       return r;
