@@ -1,5 +1,9 @@
 # 接管 handoff（阅读管线 / The Outline of History）· 给 opencode v2
 
+> ⚠️ **2027-01-02 优先任务（deepseekharness 接手先看）**：非正文文章被 `done.skipped` 跳过，但离线 dict
+> 已把生词加入生词本（`the-outline-of-history` 14 篇 / 390 条；`prefetch-next` 还会继续在跳过前 dict）。
+> **先读并解决 `docs/HANDOFF-2027-01-02-nonbody-vocab.md`，再继续跑 daily / prefetch**，避免污染后续 194 本书。
+>
 > 更新：2027-01-01 16:00（Asia/Shanghai）· 工作目录：`I:\Examples\Stutterer`
 > 命令一律用 Git Bash 跑。若通过工具调用，直接在工作目录执行 bash 即可；PowerShell 5.1 中文/引号会坏，别用。
 > 长命令（dict / import / prefetch）很慢，放后台跑，别误判“卡住”（见 §7）。
@@ -77,6 +81,7 @@
 
 ## 6. 接下来要做的（按优先级）
 
+0. **优先解决非正文跳过但仍入生词本的问题**：按 `docs/HANDOFF-2027-01-02-nonbody-vocab.md` 修 `DEFERRED_RE`/`stage-dict-batch`/`prefetch-next` 并清理已有污染（先别继续 daily / prefetch，别让后续书继续复现）。
 1. **写 raw / 继续阅读任务**：先处理 §1 里的 `132`、`150`，再按 §3 循环：`daily --quota=<更大值> --batch=4` → 写 PENDING raw → 重跑 daily → 循环 → 定期 `finalize.mjs`。
    - 注意当日配额：2027-01-01 已 2786/2900；次日（2027-01-02）重置为 0，可用默认 300 或指定更大值。
 2. 需要时可继续优化管线：保持“只动 `new/ai-pipeline/`、不改 `src/`、`server/`、`tools/`”的原则；纯判断/解析先抽 `pure.mjs` 并补 `pipeline.test.mjs`；改 `stage-*.ts` 后 `node new/ai-pipeline/build-bundles.mjs` 重建 dist（daily 也会在源文件较新时自动重建）。

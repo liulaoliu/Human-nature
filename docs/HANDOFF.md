@@ -2,6 +2,11 @@
 
 最近一次：**2027-01-01** · 上一次：**2026-12-25**
 
+> ⚠️ **2027-01-02 优先待办**：`the-outline-of-history` 有 14 篇非正文被 `done.skipped` 跳过，但离线 `dict`
+> 已提前把 390 个生词加入生词本（374 条只属于这些篇目、16 条与正文共享）；`prefetch-next` 还在 daily 跳过前
+> 给下一本跑 dict，会继续复现。接手先看 **`docs/HANDOFF-2027-01-02-nonbody-vocab.md`** 修复并清理，
+> 修好前不要继续跑 `daily.mjs` / `prefetch-next.mjs`。
+
 ## 2027-01-01（管线写库/读库/快照优化 1–5）
 
 > 状态：**代码、测试、文档已提交**；已跑全量 `npm run gates`（397 files / 3426 passed / 5 skipped，静态门禁全绿）。
