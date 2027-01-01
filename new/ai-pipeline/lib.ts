@@ -81,7 +81,7 @@ export async function http(url: string, init?: RequestInit): Promise<HttpResult>
 
 // ---- 3. vocab store ----
 import { hydrateSentenceTexts, compactSentenceTexts } from '../../src/core/vocab/sentenceTexts'
-import { diffVocabLibraries, shouldSendVocabDelta, countVocabDeltaChanges } from '../../src/core/vocab/delta'
+import { diffVocabLibraries, countVocabDeltaChanges } from '../../src/core/vocab/delta'
 import type { VocabLibrary } from '../../src/types/document'
 
 export async function loadLibrary(): Promise<{ lib: VocabLibrary; base: string }> {
@@ -114,15 +114,16 @@ export interface SmartSaveResult {
 
 /**
  * 增量优先保存：用服务端基线（compact 形态，即 GET 回来的形状）与当前库的 compact 形态做 diff，
- * 通过 `shouldSendVocabDelta` 阈值后走 PATCH /vocab/delta（服务端本来就有该接口），
- * 否则回退整库 PUT。prev 必须是本次修改前的 hydrated 库（与 base 版本对应）。
+ * 只要 diff 非空就走 PATCH /vocab/delta（服务端本来就接受任意大小的合法 delta；不再套用
+ * `shouldSendVocabDelta` 的客户端阈值——实测标词表一轮 30–60 词条常超阈值而回退 full PUT，耗时 ~15s），
+ * 仅 diff 为空（结构不兼容）或 PATCH 非 2xx 时回退整库 PUT。prev 必须是本次修改前的 hydrated 库（与 base 版本对应）。
  */
 export async function saveLibrarySmart(prev: VocabLibrary, next: VocabLibrary, base: string): Promise<SmartSaveResult> {
   const t0 = Date.now()
   const prevCompact = compactSentenceTexts(prev)
   const nextCompact = compactSentenceTexts(next)
   const delta = diffVocabLibraries(prevCompact, nextCompact)
-  if (delta && shouldSendVocabDelta(delta, prevCompact.items.length)) {
+  if (delta) {
     const r = await http(`${API}/vocab/delta`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json', 'X-Vocab-Base': base },

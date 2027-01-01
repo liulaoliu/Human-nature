@@ -53,7 +53,9 @@ export async function applyRound(book: string, idx: number, round: number): Prom
     const state = await loadState(book, idx)
     const loaded = await loadLibrary()
     let base = loaded.base
-    const prevLib = loaded.lib
+    // 快照：部分应用器（auto_vocab / lookup 等）会原地改 holder.lib，直接引用 loaded.lib
+    // 会让 prev 与 next 指向同一对象，diff 恒为空而退回整库 PUT（实测 10s+）。
+    const prevLib = structuredClone(loaded.lib)
     const doc = await loadDoc(id)
     const listeningKey = articleKeyOf(id, doc.sentences)
 
@@ -136,11 +138,19 @@ export async function applyRound(book: string, idx: number, round: number): Prom
     // Combined lite mode: the auto_vocab raw is a lookup table (word | IPA | pos | 中文 | ...).
     // Feed only column 1 to the app's auto_vocab handler (it expects a word list), then feed
     // the full table through the app's lookup handler to fill IPA / meaning / example.
+    // P8-E: cap at 30 words per article even if the AI returned more lines.
     const combinedAuto: string[] = []
+    const MAX_AUTO_WORDS = 30
     const resultsForApply = resultsFile.results.map((r: any) => {
       if (r.task === 'auto_vocab' && typeof r.raw === 'string' && r.raw.includes('|')) {
-        combinedAuto.push(r.raw)
-        const words = r.raw
+        const table = r.raw
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.includes('|'))
+          .slice(0, MAX_AUTO_WORDS)
+          .join('\n')
+        combinedAuto.push(table)
+        const words = table
           .split(/\r?\n/)
           .map((line) => line.split('|')[0].trim().replace(/^[\s\-*•\d.]+/, ''))
           .filter((w) => /^[A-Za-z][A-Za-z'\- ]*$/.test(w))

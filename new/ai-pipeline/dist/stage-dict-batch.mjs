@@ -1360,15 +1360,6 @@ function diffVocabLibraries(prev, next) {
 function countVocabDeltaChanges(delta) {
   return delta.upserts.length + delta.removes.length + (delta.articleEntries?.length ?? 0) + (delta.removeArticleEntries?.length ?? 0) + Object.keys(delta.sentenceTexts ?? {}).length + (delta.removeSentenceTexts?.length ?? 0) + (delta.tombstones?.length ?? 0) + (delta.removeTombstones?.length ?? 0);
 }
-var VOCAB_DELTA_MAX_ITEMS = 200;
-var VOCAB_DELTA_MAX_CHANGES = 500;
-function shouldSendVocabDelta(delta, prevItemCount) {
-  const itemChanges = delta.upserts.length + delta.removes.length;
-  if (itemChanges > VOCAB_DELTA_MAX_ITEMS) return false;
-  if (countVocabDeltaChanges(delta) > VOCAB_DELTA_MAX_CHANGES) return false;
-  if (prevItemCount > 100 && itemChanges > Math.ceil(prevItemCount * 0.5)) return false;
-  return true;
-}
 
 // new/ai-pipeline/lib.ts
 var ROOT = process.cwd();
@@ -1455,7 +1446,7 @@ async function saveLibrarySmart(prev, next, base) {
   const prevCompact = compactSentenceTexts(prev);
   const nextCompact = compactSentenceTexts(next);
   const delta = diffVocabLibraries(prevCompact, nextCompact);
-  if (delta && shouldSendVocabDelta(delta, prevCompact.items.length)) {
+  if (delta) {
     const r = await http(`${API}/vocab/delta`, {
       method: "PATCH",
       headers: { "content-type": "application/json", "X-Vocab-Base": base },
@@ -1817,7 +1808,7 @@ async function dictOne(book, idx, dictReady) {
     await backupVocab(loaded.lib, book);
     const doc = await loadDoc(id);
     await backupDoc(doc);
-    const prevLib = loaded.lib;
+    const prevLib = structuredClone(loaded.lib);
     let lib = loaded.lib;
     let base = loaded.base;
     const sentences = doc.sentences;

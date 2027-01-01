@@ -18,7 +18,8 @@ lines.push('')
 lines.push('- `待处理`：已导入 SQLite，尚未开始')
 lines.push('- `挑词完成`：离线一键挑词（选词→词典补齐→例句→原形校正→混淆项）已落库')
 lines.push('- `AI轮次中`：已生成 D指导指导指导 工作包并应用了部分轮次')
-lines.push('- `完成`：自动标词、查词补齐、翻译、语言点、金句课、听力题全部应用，且待办任务为 0')
+lines.push('- `完成`：自动标词、查词补齐、翻译、语言点、金句课、听力题全部应用，且待办任务为 0
+- `跳过（非正文）`：脚注/索引/年表/图表/附录/参考书目等非正文，不做 AI 翻译（state.done.skipped=true）')
 lines.push('')
 lines.push('## 各书总览')
 lines.push('')
@@ -40,7 +41,10 @@ for (const book of books) {
     const st = state?.stages ?? {}
     let status = '待处理'
     if (state) {
-      if (st.autoVocabDone) {
+      if (st.done?.skipped) {
+        status = '跳过（非正文）'
+        done++
+      } else if (st.autoVocabDone) {
         const last = Array.isArray(st.rounds) ? st.rounds[st.rounds.length - 1] : null
         status = '完成'
         // stage-jobs writes stages.done when it built 0 jobs for the current round

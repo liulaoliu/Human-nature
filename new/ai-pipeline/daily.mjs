@@ -20,11 +20,14 @@ process.chdir(ROOT);
 
 const argv = process.argv.slice(2);
 let QUOTA = 300;
+let BATCH = 1;
 const rest = [];
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === '--quota') { QUOTA = Number(argv[++i]) || QUOTA; continue; }
   if (a.startsWith('--quota=')) { QUOTA = Number(a.split('=')[1]) || QUOTA; continue; }
+  if (a === '--batch') { BATCH = Math.max(1, Number(argv[++i]) || BATCH); continue; }
+  if (a.startsWith('--batch=')) { BATCH = Math.max(1, Number(a.split('=')[1]) || BATCH); continue; }
   rest.push(a);
 }
 let book = rest.find((a) => !a.startsWith('--'));
@@ -214,6 +217,7 @@ function todayProgress() {
       const idx = Number(f.slice(0, -5));
       let n = 0; let how = '';
       const pr = st?.stages?.progress;
+      if (st?.stages?.done?.skipped) { continue; }
       if (pr && pr.day === today && Number.isFinite(Number(pr.translated))) {
         n = Math.max(0, Number(pr.translated) - Number(pr.base ?? 0)); how = 'progress';
       } else if (st?.stages?.done?.at && new Date(st.stages.done.at).toLocaleDateString('sv-SE') === today) {
@@ -233,10 +237,34 @@ if (STATUS_ONLY) {
   for (const a of articles) {
     const st = readState(a.index);
     const rounds = (st?.stages?.rounds || []).map((r) => `${r.round}:${r.okCount}/${r.failCount}`).join(' ');
-    console.log(`${pad(a.index)} ${st?.stages?.done ? '✔完成' : (st?.stages?.dict ? (st?.stages?.rounds?.length ? '…进行中' : '☆仅dict') : '□未开始')} [${rounds}] dict:${st?.stages?.dict ? 'Y' : '-'} ${a.title || st?.title || ''}`);
+    const doneFlag = st?.stages?.done?.skipped ? '⏭跳过' : (st?.stages?.done ? '✔完成' : (st?.stages?.dict ? (st?.stages?.rounds?.length ? '…进行中' : '☆仅dict') : '□未开始'));
+    console.log(`${pad(a.index)} ${doneFlag} [${rounds}] dict:${st?.stages?.dict ? 'Y' : '-'} ${a.title || st?.title || ''}`);
   }
   process.exit(0);
 }
+
+// P8-F：非正文（脚注/索引/年表/图表/附录/参考书目/术语表/校勘记）不再用 AI 翻译，直接标记 done+skipped。
+function markSkippedNonBody(articles) {
+  let n = 0;
+  for (const a of articles) {
+    if (!isDeferred(a)) continue;
+    const st = readState(a.index);
+    if (st?.stages?.done) continue;
+    const statePath = sfile(a.index);
+    const dir = dirname(statePath);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    const stObj = st || { book, index: a.index, title: a.title, stages: {} };
+    if (!stObj.stages) stObj.stages = {};
+    stObj.title = stObj.title || a.title;
+    stObj.stages.done = { at: new Date().toISOString(), round: 0, skipped: true, reason: 'non-body' };
+    stObj.updatedAt = new Date().toISOString();
+    writeFileSync(statePath, JSON.stringify(stObj, null, 1));
+    console.log(`[skip] ${pad(a.index)} 《${a.title}》 非正文，跳过 AI 翻译（已标记 done+skipped）`);
+    n++;
+  }
+  return n;
+}
+markSkippedNonBody(articles);
 
 const q0 = todayProgress();
 console.log(`[quota] 今日（${q0.today}）配额 ${QUOTA} 句，已完成 ${q0.sentences} 句`);
@@ -279,12 +307,16 @@ if (q0.sentences >= QUOTA) {
 }
 
 // 2) 逐篇推进（正文优先、短篇先做，非正文后置；今日句数到配额就停，大篇可跨日续跑）
+// P8-C：--batch=N 时，在遇到待作答后继续为接下来的 N-1 篇（配额范围内）预生成 round-1 jobs，
+// 这样 AI agent 一个回合可写完多篇 raw，下次运行一次性连续 apply。
 const ordered = orderArticles(articles);
 let stop = false;
+let waitingCount = 0;
+let plannedSentences = 0;
 for (const a of ordered) {
   if (stop) break;
   const q = todayProgress();
-  if (q.sentences >= QUOTA) {
+  if (q.sentences + plannedSentences >= QUOTA) {
     console.log(`\n[quota] 今日配额已满：已完成 ${q.sentences}/${QUOTA} 句（${q.today}），今天到此为止，明天继续。`);
     stop = true;
     break;
@@ -297,8 +329,11 @@ for (const a of ordered) {
   for (const l of res.lines) console.log('  ' + l);
   if (res.outcome === 'waiting') {
     console.log(`\n>>> 请按上面 PENDING 清单写 raw 到 ${wdir(idx)}/round-*/raw/<jobId>.txt；写完后重跑本命令即可自动 results + apply + 下一轮。`);
-    stop = true;
-    break;
+    waitingCount++;
+    plannedSentences += Number(a.sentences || 0);
+    if (waitingCount >= BATCH) { stop = true; break; }
+    if (q.sentences + plannedSentences >= QUOTA) { stop = true; break; }
+    continue;
   }
   if (res.outcome === 'failed') {
     console.error(`✗ ${pad(idx)} 推进失败（见 ${wdir(idx)}/advance.log.txt）；先修 raw/看日志，不要直接继续下一轮。`);

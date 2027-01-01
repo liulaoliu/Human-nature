@@ -1557,15 +1557,6 @@ function diffVocabLibraries(prev, next) {
 function countVocabDeltaChanges(delta) {
   return delta.upserts.length + delta.removes.length + (delta.articleEntries?.length ?? 0) + (delta.removeArticleEntries?.length ?? 0) + Object.keys(delta.sentenceTexts ?? {}).length + (delta.removeSentenceTexts?.length ?? 0) + (delta.tombstones?.length ?? 0) + (delta.removeTombstones?.length ?? 0);
 }
-var VOCAB_DELTA_MAX_ITEMS = 200;
-var VOCAB_DELTA_MAX_CHANGES = 500;
-function shouldSendVocabDelta(delta, prevItemCount) {
-  const itemChanges = delta.upserts.length + delta.removes.length;
-  if (itemChanges > VOCAB_DELTA_MAX_ITEMS) return false;
-  if (countVocabDeltaChanges(delta) > VOCAB_DELTA_MAX_CHANGES) return false;
-  if (prevItemCount > 100 && itemChanges > Math.ceil(prevItemCount * 0.5)) return false;
-  return true;
-}
 
 // new/ai-pipeline/lib.ts
 var ROOT = process.cwd();
@@ -1652,7 +1643,7 @@ async function saveLibrarySmart(prev, next, base) {
   const prevCompact = compactSentenceTexts(prev);
   const nextCompact = compactSentenceTexts(next);
   const delta = diffVocabLibraries(prevCompact, nextCompact);
-  if (delta && shouldSendVocabDelta(delta, prevCompact.items.length)) {
+  if (delta) {
     const r = await http(`${API}/vocab/delta`, {
       method: "PATCH",
       headers: { "content-type": "application/json", "X-Vocab-Base": base },
@@ -4167,8 +4158,12 @@ function articleKey(identity, sentences) {
 }
 
 // new/ai-pipeline/stage-jobs.ts
-var MERGED_CHUNK = 12;
-function mergeSentenceJobs(jobs, sentences) {
+var MERGED_CHUNK = 24;
+var ROUND_SENTENCE_LIMIT = (() => {
+  const n = Number(process.env.ROUND_SENTENCE_LIMIT ?? "240");
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 240;
+})();
+function mergeSentenceJobs(jobs, sentences, sentenceLimit = 0) {
   const posOf = /* @__PURE__ */ new Map();
   const byId = /* @__PURE__ */ new Map();
   sentences.forEach((s, i2) => {
@@ -4185,7 +4180,8 @@ function mergeSentenceJobs(jobs, sentences) {
         run.push(jobs[i]);
         i++;
       }
-      const ids = run.flatMap((x) => x.askedIds);
+      const allIds = run.flatMap((x) => x.askedIds);
+      const ids = sentenceLimit > 0 ? allIds.slice(0, sentenceLimit) : allIds;
       const baseId = run[0].id;
       const multi = ids.length > MERGED_CHUNK;
       let k = 0;
@@ -4239,7 +4235,7 @@ async function buildJobsRound(book, idx, round, opts = {}) {
   const LITE = opts.lite ?? process.env.LITE === "1";
   const LITE_TASKS = /* @__PURE__ */ new Set(["auto_vocab", "lookup", "translate", "language"]);
   const litePool = allJobs.filter((j) => LITE_TASKS.has(j.task) && j.task !== "lookup");
-  const jobs = mergeSentenceJobs(LITE ? litePool : allJobs, doc.sentences);
+  const jobs = mergeSentenceJobs(LITE ? litePool : allJobs, doc.sentences, ROUND_SENTENCE_LIMIT);
   if (LITE) {
     state.stages.lite = true;
     const fullText = doc.sentences.map((s) => s.text).join(" ");
@@ -4247,7 +4243,7 @@ async function buildJobsRound(book, idx, round, opts = {}) {
       if (j.task !== "auto_vocab") continue;
       j.label = "\u81EA\u52A8\u6807\u8BCD+\u91CA\u4E49\uFF08cet6\uFF09";
       j.prompt = [
-        "Read the article below and pick 20-40 English words that a CET-6 level learner would likely find unfamiliar and worth learning (content words; skip proper names unless culturally important).",
+        "Read the article below and pick 20-30 English words that a CET-6 level learner would likely find unfamiliar and worth learning (content words; skip proper names unless culturally important).",
         "Output ONE word per line, NO header, NO numbering, NO extra commentary, in EXACTLY this pipe-separated format (7 columns):",
         "word | /IPA/ | pos | Chinese meaning | a short phrase or clause from the article containing the word \u2014 \u4E2D\u6587 | an example sentence in English \u2014 \u4E2D\u6587\u7FFB\u8BD1 | a short English definition",
         "Example:",
@@ -5028,7 +5024,7 @@ async function applyRound(book, idx, round) {
     const state = await loadState(book, idx);
     const loaded = await loadLibrary();
     let base = loaded.base;
-    const prevLib = loaded.lib;
+    const prevLib = structuredClone(loaded.lib);
     const doc = await loadDoc(id);
     const listeningKey = articleKey(id, doc.sentences);
     const holder = {
@@ -5107,10 +5103,12 @@ async function applyRound(book, idx, round) {
     });
     const applyFn = (task, raw, askedWords, askedIds, meta) => createApplyTaskResult(buildParams())(task, raw, askedWords, askedIds, meta);
     const combinedAuto = [];
+    const MAX_AUTO_WORDS = 30;
     const resultsForApply = resultsFile.results.map((r) => {
       if (r.task === "auto_vocab" && typeof r.raw === "string" && r.raw.includes("|")) {
-        combinedAuto.push(r.raw);
-        const words = r.raw.split(/\r?\n/).map((line) => line.split("|")[0].trim().replace(/^[\s\-*•\d.]+/, "")).filter((w) => /^[A-Za-z][A-Za-z'\- ]*$/.test(w)).join("\n");
+        const table = r.raw.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.includes("|")).slice(0, MAX_AUTO_WORDS).join("\n");
+        combinedAuto.push(table);
+        const words = table.split(/\r?\n/).map((line) => line.split("|")[0].trim().replace(/^[\s\-*•\d.]+/, "")).filter((w) => /^[A-Za-z][A-Za-z'\- ]*$/.test(w)).join("\n");
         return { ...r, raw: words };
       }
       return r;

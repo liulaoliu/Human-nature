@@ -20,13 +20,18 @@ import { articleEntryViews } from '../../src/core/articleVocab'
 import { articleKey as articleKeyOf } from '../../src/core/docSignature'
 import type { AiJob, AiJobsInput } from '../../src/core/aiPackage'
 
-// P4-②: the app builds translate / language jobs in 6-sentence chunks. For the
-// headless pipeline, merge consecutive same-task chunks into 12-sentence jobs to
-// halve the number of prompt files (the app's apply handlers only look at the
-// `id | 中文` / `id | {...}` rows, so a merged job applies just the same).
-const MERGED_CHUNK = 12
+// P4-②/P8: the app builds translate / language jobs in 6-sentence chunks. For the
+// headless pipeline, merge consecutive same-task chunks into 24-sentence jobs to
+// reduce the number of prompt files; each round is further capped at
+// ROUND_SENTENCE_LIMIT sentences per task (default 240) so a huge article (e.g.
+// 1884-sentence FOOTNOTES) can be authored/applied across several rounds and days.
+const MERGED_CHUNK = 24
+const ROUND_SENTENCE_LIMIT = (() => {
+  const n = Number(process.env.ROUND_SENTENCE_LIMIT ?? '240')
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 240
+})()
 
-function mergeSentenceJobs(jobs: AiJob[], sentences: any[]): AiJob[] {
+function mergeSentenceJobs(jobs: AiJob[], sentences: any[], sentenceLimit = 0): AiJob[] {
   const posOf = new Map<string, number>()
   const byId = new Map<string, any>()
   sentences.forEach((s: any, i: number) => {
@@ -43,7 +48,8 @@ function mergeSentenceJobs(jobs: AiJob[], sentences: any[]): AiJob[] {
         run.push(jobs[i])
         i++
       }
-      const ids = run.flatMap((x) => x.askedIds)
+      const allIds = run.flatMap((x) => x.askedIds)
+      const ids = sentenceLimit > 0 ? allIds.slice(0, sentenceLimit) : allIds
       const baseId = run[0].id
       const multi = ids.length > MERGED_CHUNK
       let k = 0
@@ -130,7 +136,7 @@ export async function buildJobsRound(
   // stage-apply then feeds column 1 to the app's auto_vocab handler and the full table to
   // its lookup handler. No lookup jobs are emitted, so each article finishes in one round.
   const litePool = allJobs.filter((j) => LITE_TASKS.has(j.task) && j.task !== 'lookup')
-  const jobs = mergeSentenceJobs(LITE ? litePool : allJobs, doc.sentences as any[])
+  const jobs = mergeSentenceJobs(LITE ? litePool : allJobs, doc.sentences as any[], ROUND_SENTENCE_LIMIT)
   if (LITE) {
     state.stages.lite = true
     const fullText = doc.sentences.map((s: any) => s.text).join(' ')
@@ -138,7 +144,7 @@ export async function buildJobsRound(
       if (j.task !== 'auto_vocab') continue
       j.label = '自动标词+释义（cet6）'
       j.prompt = [
-        'Read the article below and pick 20-40 English words that a CET-6 level learner would likely find unfamiliar and worth learning (content words; skip proper names unless culturally important).',
+        'Read the article below and pick 20-30 English words that a CET-6 level learner would likely find unfamiliar and worth learning (content words; skip proper names unless culturally important).',
         'Output ONE word per line, NO header, NO numbering, NO extra commentary, in EXACTLY this pipe-separated format (7 columns):',
         'word | /IPA/ | pos | Chinese meaning | a short phrase or clause from the article containing the word — 中文 | an example sentence in English — 中文翻译 | a short English definition',
         'Example:',

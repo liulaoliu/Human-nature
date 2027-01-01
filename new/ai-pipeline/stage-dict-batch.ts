@@ -74,7 +74,7 @@ async function dictOne(book: string, idx: number, dictReady: { dict: ReturnType<
     await backupVocab(loaded.lib, book)
     const doc = await loadDoc(id)
     await backupDoc(doc)
-    const prevLib = loaded.lib
+    const prevLib = structuredClone(loaded.lib)
     let lib: VocabLibrary = loaded.lib
     let base = loaded.base
     const sentences: Sentence[] = doc.sentences

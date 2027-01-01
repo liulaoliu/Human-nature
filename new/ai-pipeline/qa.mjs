@@ -29,7 +29,7 @@ for (const f of files) {
       doc = j.value ?? j.article ?? j.doc ?? null
     }
   } catch {}
-  const row = { idx, title: (st.title || '').slice(0, 40), status: st.stages?.done ? 'done' : st.stages?.autoVocabDone ? 'ai-running' : st.stages?.dict ? 'dict-only' : 'pending' }
+  const row = { idx, title: (st.title || '').slice(0, 40), status: st.stages?.done ? (st.stages.done.skipped ? 'skipped' : 'done') : st.stages?.autoVocabDone ? 'ai-running' : st.stages?.dict ? 'dict-only' : 'pending' }
   if (doc) {
     const ss = doc.sentences || []
     row.sentences = ss.length
@@ -60,7 +60,7 @@ lines.push('')
 lines.push(`更新时间：${new Date().toISOString()}`)
 lines.push('')
 lines.push(`- 有 state 的文章：${rows.length}`)
-lines.push(`- 完成：${rows.filter((r) => r.status === 'done').length}，进行中：${rows.filter((r) => r.status === 'ai-running').length}，仅挑词：${rows.filter((r) => r.status === 'dict-only').length}，待处理：${rows.filter((r) => r.status === 'pending').length}`)
+lines.push(`- 完成：${rows.filter((r) => r.status === 'done').length}，非正文跳过：${rows.filter((r) => r.status === 'skipped').length}，进行中：${rows.filter((r) => r.status === 'ai-running').length}，仅挑词：${rows.filter((r) => r.status === 'dict-only').length}，待处理：${rows.filter((r) => r.status === 'pending').length}`)
 lines.push(`- 词库 items：${vocab.items?.length ?? '?'}，vocabUpdatedAt：${vocabResp.updatedAt ?? '?'}`)
 lines.push(`- 完成但有缺项的文章数：${issues}`)
 lines.push('')
