@@ -1,26 +1,28 @@
-# 接管 handoff（阅读管线 / The Outline of History）· 给 opencode v2
+# 接管 handoff（阅读管线 / The Outline of History）· 给下一位接手 agent
 
-> ⚠️ **2027-01-02 优先任务（deepseekharness 接手先看）**：非正文文章被 `done.skipped` 跳过，但离线 dict
+> ⚠️ **2027-01-02 优先任务（接手先看）**：非正文文章被 `done.skipped` 跳过，但离线 dict
 > 已把生词加入生词本（`the-outline-of-history` 14 篇 / 390 条；`prefetch-next` 还会继续在跳过前 dict）。
 > **先读并解决 `docs/HANDOFF-2027-01-02-nonbody-vocab.md`，再继续跑 daily / prefetch**，避免污染后续 194 本书。
+> 截至 2027-01-02 14:13 该问题**尚未修复**（HEAD `bedbf82` 只写入了交接文档，未改代码）；
+> `work/prefetch-next.lock` 不存在、无后台预取在跑，可安全开工。
 >
-> 更新：2027-01-01 16:00（Asia/Shanghai）· 工作目录：`I:\Examples\Stutterer`
+> 更新：2027-01-02 14:13（Asia/Shanghai，已核对 git / API / 只读 SQLite）· 工作目录：`I:\Examples\Stutterer`
 > 命令一律用 Git Bash 跑。若通过工具调用，直接在工作目录执行 bash 即可；PowerShell 5.1 中文/引号会坏，别用。
-> 长命令（dict / import / prefetch）很慢，放后台跑，别误判“卡住”（见 §7）。
+> 长命令（dict / import / prefetch）很慢，放后台跑，别误判“卡住”（见 §8）。
 
-## 1. 现状（截至 2027-01-01 16:00）
+## 1. 现状（截至 2027-01-02 14:13）
 
 - 书单：198 本 EPUB；已完成 2 本；**当前 `the-outline-of-history`（#1）**；`#2 the-story-of-mankind` 已预取（见下）；其余 194 本待导入。
 - `the-outline-of-history`：332 篇，**已处理 159 篇 = 145 篇 AI 完成 + 14 篇非正文自动跳过**；`dictDone=332`；**还剩 173 篇 / 13,064 句**（`node new/ai-pipeline/rem-sentences.mjs`）。
-  - 今日（2027-01-01）配额口径（daily 的 `todayProgress`）**2786/2900 句**；`today-summary.mjs` 旧口径显示 `todayDone 139 / sentences 2704`（差异正常，见旧记录）。`daily.mjs` 默认 `--quota` 是 300；今天已超额，继续跑需传更大的 `--quota`（如 `--quota=3100`），或等次日（本地日期 0 点）配额重置。
-  - 今天由 opencode 做完：133、218、267、114（共 +4 篇 / +138 句）。
+  - **2027-01-01 收官**：daily `todayProgress` 口径 **2786/2900 句**；`today-summary.mjs` 旧口径显示 `todayDone 139 / sentences 2704`（差异正常，见旧记录）；当天由 opencode 做完 133、218、267、114（共 +4 篇 / +138 句）。
+  - **2027-01-02 当前**：`daily.mjs` 按本地日期重置配额，今日已完成 **0 句**，默认 `--quota=300`；继续跑可传更大值（如 `--quota=3100`），但须先完成上方的非正文污染修复。
 - **已预生成、待写 raw 的篇目**（`daily.mjs` 会自动重新提示）：
   - `132`（§ 5，35 句）round-1：`auto_vocab-wwrkbo`、`translate-eelioz`、`language-eelioz`
   - `150`（§ 2，36 句）round-1：`auto_vocab-12z7gkc`、`translate-q1qdiz`、`language-q1qdiz`
-  - 路径：`new/ai-pipeline/work/the-outline-of-history/<idx>/round-1/`（prompt 是 `<jobId>.md`，答案写 `raw/<jobId>.txt`）。
+  - 路径：`new/ai-pipeline/work/the-outline-of-history/<idx>/round-1/`（prompt 是 `<jobId>.md`，答案写 `raw/<jobId>.txt`；这两篇的 `raw/` 子目录**尚未创建**，写答案时新建即可）。
   - 008 曾有一份旧格式（12 句块 + lookup）的未写 raw 的 round-1 manifest，已删除，下次 daily 会按新参数重新生成。
 - 下一篇排序由 `daily.mjs` 决定（正文优先、句子少的先做；非正文后置/跳过）；`nextart.mjs` 的 `next ready: 8,9,14,26,…` 只是按篇号列。
-- 数据库：`data/xueba.db`（SQLite），词库 items ≈ 25,700+、articleEntries ≈ 29,800+（以 API 实时为准）。
+- 数据库：`data/xueba.db`（SQLite），2027-01-02 14:13 实测 **items=28,119**（`GET /api/store/vocab/meta`）、**articleEntries=32,699**（只读 SQLite），与 `docs/HANDOFF-2027-01-02-nonbody-vocab.md` 一致；其中 skipped 14 篇 / 390 条待清理（374 条只属 skipped + 16 条共享）。
 - 本地 5173 API 必须在线：健康检查 `curl -s http://127.0.0.1:5173/api/store/health`（不是 `/health`，那个会回落 index.html）。
 - `#2 the-story-of-mankind`：已由 `prefetch-next.mjs` 导入（66 篇）并完成全部 dict（写进了词库）。因 dict 生成了 state 文件，`book-queue` 把它显示为「处理中」；`daily.mjs --next` 仍会优先 #1（按序号），不影响当前书。
 
@@ -33,7 +35,8 @@
   - `50cc14f` `perf: dict 批处理复用词库并只扫描新增/缺失词条`（第 2 项）
   - `80f7d6e` `perf: 管线进程内缓存词库并批量复用 stage-advance`（第 3 项）
   - `d38319b` `perf: 统计并告警词库整库 PUT 回退`（第 5 项）
-- 当前工作区：代码与文档同步提交后干净（`new/` 运行数据仍被忽略）；本轮未改服务器进程/数据库内容。
+- 其它已提交：`e436ba1`（vitest 排除 `new/` 下 `node:test`）、`832fd06`（修大词库离线例句补全主线程卡死）、`f0d49ff`（更新本 handoff 到 opencode v2 快照）、`dd1883a`（同步管线写库读库与快照优化记录）、`bedbf82`（写入非正文跳过与生词本污染交接）。
+- **HEAD = `bedbf82`，与 `origin/main` 一致，工作区干净**（`new/` 运行数据仍被忽略）；截至 2027-01-02 14:13 未改服务器进程/数据库内容。
 - `.gitignore` 仍忽略整个 `new/`；管线源码靠 `git add -f <文件>` 维护，`git add` 不加 `-f` 会被拒（`The following paths are ignored ... new`）。已跟踪的关键文件：`new/ai-pipeline/{DAILY.md,RUNBOOK.md,HANDOFF.md,daily.mjs,pure.mjs,prefetch-next.mjs,finalize.mjs,pipeline.test.mjs,lib.ts,lock.ts,stage-*.ts,dist/stage-*.mjs,...}`。
 - **运行数据不要提交**：`new/ai-pipeline/work/`、`state/`、`backup/`、`cache/`、`new/reading-progress/`、`new/reading-packs/`。
 
@@ -76,14 +79,14 @@
 - **C 合并块 24→48 句**：`MERGED_CHUNK=48`；**D 单轮上限 240→120 句**：`DEFAULT_ROUND_SENTENCE_LIMIT=120`（`ROUND_SENTENCE_LIMIT` 可覆盖）。
 - **F 下一本预取**：`prefetch-next.mjs`（日志 `work/prefetch-next.log`，PID 锁 `work/prefetch-next.lock`）。已修两个 bug：① 导入后要重新 `book-queue.mjs` 刷新才能拿到新书 `key`；② `stage-dict-batch.ts` 在新导入书没有 state 目录时会 `nothing to do`，现在会从 `reading-progress/<book>.json` 取篇目。`pickNextQueueEntry` 抽到 `pure.mjs`。
 - **G 收尾脚本**：`finalize.mjs <book>`（已实测 7 步 exit 0）。
-- **H 测试**：`node --test new/ai-pipeline/pipeline.test.mjs`（9 项）；`npm run gates:static` 通过（EXIT=0）。
+- **H 测试**：`node --test new/ai-pipeline/pipeline.test.mjs`（P9 当时 9 项，后续加至 **11 项**，见 §4）；`npm run gates:static` 通过（EXIT=0）。
 - 实测记录：133、218、267、114 四篇全部单轮完成（各 3 jobs、`save=delta`、`round=2 total=0`）；F 预取 `the-story-of-mankind` 66 篇导入 + dict 全部完成。
 
 ## 6. 接下来要做的（按优先级）
 
 0. **优先解决非正文跳过但仍入生词本的问题**：按 `docs/HANDOFF-2027-01-02-nonbody-vocab.md` 修 `DEFERRED_RE`/`stage-dict-batch`/`prefetch-next` 并清理已有污染（先别继续 daily / prefetch，别让后续书继续复现）。
 1. **写 raw / 继续阅读任务**：先处理 §1 里的 `132`、`150`，再按 §3 循环：`daily --quota=<更大值> --batch=4` → 写 PENDING raw → 重跑 daily → 循环 → 定期 `finalize.mjs`。
-   - 注意当日配额：2027-01-01 已 2786/2900；次日（2027-01-02）重置为 0，可用默认 300 或指定更大值。
+   - 注意当日配额：2027-01-02 已重置为 0（默认 300）；若本日要继续推进可指定更大值（先完成第 0 条）。
 2. 需要时可继续优化管线：保持“只动 `new/ai-pipeline/`、不改 `src/`、`server/`、`tools/`”的原则；纯判断/解析先抽 `pure.mjs` 并补 `pipeline.test.mjs`；改 `stage-*.ts` 后 `node new/ai-pipeline/build-bundles.mjs` 重建 dist（daily 也会在源文件较新时自动重建）。
 3. 不要创建自动化定时任务（用户明确不要）。
 
@@ -103,6 +106,7 @@
 - `book-queue.mjs` / `progress.mjs` / `qa.mjs` / `epub-progress.mjs` / `export-pack.mjs` / `today-summary.mjs` / `rem-sentences.mjs` / `nextart.mjs` / `stat.mjs` / `show.mjs` / `peekraw.mjs` / `make-results.mjs`。
 - 状态/产物：`state/<book>/<NNN>.json`；`work/<book>/<NNN>/round-N/{raw/, manifest.json, *.md, round-N.results.json, apply.json, advance.log.txt}`；`work/<book>/dict-batch.log.txt`；`new/reading-progress/pipeline-progress.md`、`<book>.qa.md`、`epub-import-progress.md`；`new/reading-packs/<book>.pack.json`。
 - 文档：`DAILY.md`（每天固定流程）、`RUNBOOK.md`（机制/排错/历次优化 P1–P9）。
+- 污染交接：`docs/HANDOFF-2027-01-02-nonbody-vocab.md`（根因、390 条污染明细、374/16 拆解、Tatoeba 残留坑、修复顺序）；总交接 `docs/HANDOFF.md`。
 
 ## 8. 坑 / 注意事项
 

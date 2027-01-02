@@ -6,6 +6,8 @@
 > 已提前把 390 个生词加入生词本（374 条只属于这些篇目、16 条与正文共享）；`prefetch-next` 还在 daily 跳过前
 > 给下一本跑 dict，会继续复现。接手先看 **`docs/HANDOFF-2027-01-02-nonbody-vocab.md`** 修复并清理，
 > 修好前不要继续跑 `daily.mjs` / `prefetch-next.mjs`。
+> 2027-01-02 14:13 复核：HEAD `bedbf82` 仅写入交接文档，修复尚未实施；词库实测 items=28119 / entries=32699 /
+> skipped 14 篇 390 条，无后台预取在跑。
 
 ## 2027-01-01（管线写库/读库/快照优化 1–5）
 
