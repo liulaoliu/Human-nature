@@ -1,6 +1,6 @@
 # 阅读材料流水线进度表
 
-更新时间：2027-01-02T08:37:01.366Z
+更新时间：2027-01-02T09:14:00.176Z
 
 状态口径（每篇独立推进，词库只追加/合并，不改写已有字段，不跑项目原 API）：
 
@@ -16,7 +16,7 @@
 | --- | --- | --- | --- | --- | --- |
 | autobiography-of-charles-darwin | 8 | 8 | 0 | 0 | 2026-12-30T11:50:03.050Z |
 | elements-of-style | 27 | 27 | 0 | 0 | 2026-12-30T09:27:25.414Z |
-| the-outline-of-history | 332 | 206 | 126 | 0 | 2026-12-31T09:43:58.122Z |
+| the-outline-of-history | 332 | 226 | 106 | 0 | 2026-12-31T09:43:58.122Z |
 | the-story-of-mankind | 66 | 0 | 66 | 0 | 2027-01-01T07:14:42.827Z |
 
 ## autobiography-of-charles-darwin
@@ -73,7 +73,7 @@
 ## the-outline-of-history
 
 - 源文件：assets\英语书\一些阅读材料\01_通识与世界观\01_历史与文明\The Outline of History - H. G. Wells.epub
-- 进度：206/332 完成，126 进行中，0 待处理
+- 进度：226/332 完成，106 进行中，0 待处理
 
 | # | 篇名 | 句数 | 字数 | 挑词 | AI轮次 (ok/fail) | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -90,7 +90,7 @@
 | 11 | § 3 | 23 | 3838 | picked 19/fresh 8/committed 8/enrich 3/conf 0 | 1:5/0 | 完成 |
 | 12 | § 4 | 16 | 2220 | picked 12/fresh 8/committed 8/enrich 8/conf 0 | 1:6/0 2:2/0 | 完成 |
 | 13 | VI THE AGE OF REPTILES | 10 | 154 | picked 0/fresh 0/committed 0/enrich 8/conf 3 | 1:3/0 2:1/0 | 完成 |
-| 14 | § 1 | 53 | 7187 | picked 55/fresh 33/committed 33/enrich 0/conf 0 | - | 挑词完成 |
+| 14 | § 1 | 53 | 7187 | picked 55/fresh 33/committed 33/enrich 0/conf 0 | 1:5/0 | 完成 |
 | 15 | § 2 | 10 | 1123 | picked 7/fresh 6/committed 6/enrich 33/conf 7 | 1:4/0 2:2/0 | 完成 |
 | 16 | § 3 | 12 | 1677 | picked 13/fresh 10/committed 10/enrich 6/conf 3 | 1:4/0 2:2/0 | 完成 |
 | 17 | § 4 | 29 | 3973 | picked 25/fresh 8/committed 8/enrich 10/conf 4 | 1:5/0 | 完成 |
@@ -113,10 +113,10 @@
 | 34 | X THE LATER POSTGLACIAL PALÆOLITHIC MEN, THE FIRST TRUE MEN (Later Pal | 10 | 196 | picked 1/fresh 0/committed 0/enrich 2/conf 1 | 1:3/0 2:2/0 | 完成 |
 | 35 | § 1 | 103 | 12448 | picked 77/fresh 52/committed 52/enrich 0/conf 0 | - | 挑词完成 |
 | 36 | § 2 | 27 | 3660 | picked 16/fresh 6/committed 6/enrich 52/conf 10 | 1:3/0 2:2/0 | 完成 |
-| 37 | § 3 | 51 | 5716 | picked 23/fresh 11/committed 11/enrich 6/conf 1 | - | 挑词完成 |
+| 37 | § 3 | 51 | 5716 | picked 23/fresh 11/committed 11/enrich 6/conf 1 | 1:5/0 | 完成 |
 | 38 | § 4 | 29 | 3029 | picked 19/fresh 7/committed 7/enrich 11/conf 4 | 1:5/0 | 完成 |
 | 39 | § 5 | 10 | 979 | picked 7/fresh 1/committed 1/enrich 7/conf 3 | 1:4/0 2:2/0 | 完成 |
-| 40 | § 1 | 51 | 6018 | picked 28/fresh 14/committed 14/enrich 1/conf 1 | - | 挑词完成 |
+| 40 | § 1 | 51 | 6018 | picked 28/fresh 14/committed 14/enrich 1/conf 1 | 1:5/0 | 完成 |
 | 41 | § 2 | 8 | 1581 | picked 11/fresh 4/committed 4/enrich 14/conf 3 | 1:4/0 2:2/0 | 完成 |
 | 42 | § 3 | 99 | 11904 | picked 74/fresh 45/committed 45/enrich 4/conf 0 | - | 挑词完成 |
 | 43 | § 4 | 24 | 3536 | picked 23/fresh 10/committed 10/enrich 45/conf 18 | 1:5/0 | 完成 |
@@ -128,7 +128,7 @@
 | 49 | § 3 | 23 | 2535 | picked 19/fresh 13/committed 13/enrich 4/conf 2 | 1:5/0 | 完成 |
 | 50 | § 4 | 34 | 4086 | picked 29/fresh 12/committed 12/enrich 13/conf 1 | 1:5/0 | 完成 |
 | 51 | § 5 | 21 | 2413 | picked 12/fresh 5/committed 5/enrich 12/conf 2 | 1:6/0 2:2/0 | 完成 |
-| 52 | § 6 | 49 | 6984 | picked 54/fresh 20/committed 20/enrich 5/conf 1 | - | 挑词完成 |
+| 52 | § 6 | 49 | 6984 | picked 54/fresh 20/committed 20/enrich 5/conf 1 | 1:5/0 | 完成 |
 | 53 | XIII THE RACES OF MANKIND | 10 | 175 | picked 0/fresh 0/committed 0/enrich 20/conf 1 | 1:3/0 2:1/0 | 完成 |
 | 54 | § 1 | 60 | 8499 | picked 47/fresh 21/committed 21/enrich 0/conf 0 | - | 挑词完成 |
 | 55 | § 2 | 11 | 2325 | picked 13/fresh 5/committed 5/enrich 21/conf 3 | 1:4/0 2:1/0 | 完成 |
@@ -155,17 +155,17 @@
 | 76 | § 2C | 3 | 743 | picked 5/fresh 1/committed 1/enrich 1/conf 0 | 1:4/0 2:1/0 | 完成 |
 | 77 | §2D | 24 | 3591 | picked 17/fresh 6/committed 6/enrich 1/conf 0 | 1:5/0 | 完成 |
 | 78 | §2E | 17 | 3450 | picked 13/fresh 3/committed 3/enrich 6/conf 1 | 1:6/0 2:2/0 | 完成 |
-| 79 | § 3 | 52 | 8245 | picked 38/fresh 14/committed 14/enrich 3/conf 0 | - | 挑词完成 |
+| 79 | § 3 | 52 | 8245 | picked 38/fresh 14/committed 14/enrich 3/conf 0 | 1:5/0 | 完成 |
 | 80 | § 4 | 6 | 841 | picked 1/fresh 1/committed 1/enrich 14/conf 4 | 1:4/0 | 完成 |
-| 81 | § 5 | 53 | 8319 | picked 28/fresh 12/committed 12/enrich 1/conf 0 | - | 挑词完成 |
+| 81 | § 5 | 53 | 8319 | picked 28/fresh 12/committed 12/enrich 1/conf 0 | 1:5/0 | 完成 |
 | 82 | § 6 | 39 | 5204 | picked 26/fresh 8/committed 8/enrich 12/conf 1 | 1:3/0 | 完成 |
 | 83 | XVII SEA PEOPLES AND TRADING PEOPLES | 10 | 156 | picked 0/fresh 0/committed 0/enrich 8/conf 3 | 1:3/0 2:1/0 | 完成 |
 | 84 | § 1 | 44 | 6271 | picked 36/fresh 25/committed 25/enrich 0/conf 0 | 1:3/0 | 完成 |
-| 85 | § 2 | 56 | 7647 | picked 35/fresh 16/committed 16/enrich 25/conf 5 | - | 挑词完成 |
+| 85 | § 2 | 56 | 7647 | picked 35/fresh 16/committed 16/enrich 25/conf 5 | 1:5/0 | 完成 |
 | 86 | § 3 | 20 | 2661 | picked 12/fresh 6/committed 6/enrich 16/conf 2 | 1:6/0 2:2/0 | 完成 |
 | 87 | § 4 | 34 | 4355 | picked 25/fresh 14/committed 14/enrich 7/conf 1 | 1:5/0 | 完成 |
 | 88 | § 5 | 27 | 2653 | picked 14/fresh 7/committed 7/enrich 14/conf 3 | 1:5/0 | 完成 |
-| 89 | § 1 | 54 | 8046 | picked 41/fresh 25/committed 25/enrich 7/conf 4 | - | 挑词完成 |
+| 89 | § 1 | 54 | 8046 | picked 41/fresh 25/committed 25/enrich 7/conf 4 | 1:5/0 | 完成 |
 | 90 | § 2 | 15 | 2204 | picked 18/fresh 9/committed 9/enrich 25/conf 4 | 1:6/0 2:2/0 | 完成 |
 | 91 | § 3 | 14 | 2017 | picked 13/fresh 4/committed 4/enrich 9/conf 3 | 1:6/0 2:2/0 | 完成 |
 | 92 | § 4 | 46 | 5744 | picked 35/fresh 23/committed 23/enrich 4/conf 0 | 1:3/0 | 完成 |
@@ -175,14 +175,14 @@
 | 96 | § 3[136] | 19 | 3246 | picked 21/fresh 8/committed 8/enrich 20/conf 2 | 1:6/0 2:2/0 | 完成 |
 | 97 | § 4 | 16 | 2421 | picked 17/fresh 10/committed 10/enrich 8/conf 0 | 1:6/0 2:2/0 | 完成 |
 | 98 | § 5[139] | 38 | 5326 | picked 33/fresh 21/committed 21/enrich 11/conf 1 | 1:3/0 | 完成 |
-| 99 | § 6 | 52 | 7162 | picked 41/fresh 21/committed 21/enrich 21/conf 1 | - | 挑词完成 |
+| 99 | § 6 | 52 | 7162 | picked 41/fresh 21/committed 21/enrich 21/conf 1 | 1:5/0 | 完成 |
 | 100 | § 7[143] | 57 | 7132 | picked 45/fresh 24/committed 24/enrich 21/conf 0 | - | 挑词完成 |
 | 101 | § 8 | 12 | 1761 | picked 9/fresh 2/committed 2/enrich 24/conf 3 | 1:4/0 2:2/0 | 完成 |
 | 102 | XX SERFS, SLAVES, SOCIAL CLASSES, AND FREE INDIVIDUALS | 16 | 277 | picked 1/fresh 0/committed 0/enrich 2/conf 0 | 1:5/0 2:1/0 | 完成 |
 | 103 | § 1 | 34 | 4981 | picked 22/fresh 10/committed 10/enrich 0/conf 0 | 1:5/0 | 完成 |
 | 104 | § 2 | 48 | 5981 | picked 35/fresh 18/committed 18/enrich 10/conf 1 | 1:3/0 | 完成 |
 | 105 | § 3 | 34 | 5447 | picked 24/fresh 10/committed 10/enrich 18/conf 2 | 1:5/0 | 完成 |
-| 106 | § 4 | 51 | 7286 | picked 45/fresh 18/committed 18/enrich 10/conf 2 | - | 挑词完成 |
+| 106 | § 4 | 51 | 7286 | picked 45/fresh 18/committed 18/enrich 10/conf 2 | 1:5/0 | 完成 |
 | 107 | § 5 | 40 | 6040 | picked 54/fresh 17/committed 17/enrich 18/conf 3 | 1:3/0 | 完成 |
 | 108 | § 6 | 23 | 3933 | picked 25/fresh 3/committed 3/enrich 17/conf 0 | 1:5/0 | 完成 |
 | 109 | § 7 | 28 | 4464 | picked 33/fresh 9/committed 9/enrich 3/conf 0 | 1:5/0 | 完成 |
@@ -194,11 +194,11 @@
 | 115 | § 4 | 41 | 6265 | picked 36/fresh 14/committed 14/enrich 6/conf 0 | 1:3/0 | 完成 |
 | 116 | XXII THE GREEKS AND THE PERSIANS[169] | 20 | 338 | picked 4/fresh 2/committed 2/enrich 14/conf 1 | 1:6/0 2:2/0 | 完成 |
 | 117 | § 1 | 40 | 7439 | picked 28/fresh 8/committed 8/enrich 2/conf 1 | 1:3/0 | 完成 |
-| 118 | § 2 | 53 | 6808 | picked 47/fresh 14/committed 14/enrich 8/conf 0 | - | 挑词完成 |
+| 118 | § 2 | 53 | 6808 | picked 47/fresh 14/committed 14/enrich 8/conf 0 | 1:5/0 | 完成 |
 | 119 | § 3 | 111 | 17095 | picked 88/fresh 43/committed 43/enrich 14/conf 2 | - | 挑词完成 |
 | 120 | § 4 | 29 | 3539 | picked 16/fresh 5/committed 5/enrich 43/conf 3 | 1:5/0 | 完成 |
 | 121 | § 5 | 46 | 6433 | picked 30/fresh 6/committed 6/enrich 5/conf 1 | 1:3/0 | 完成 |
-| 122 | § 6 | 56 | 13258 | picked 39/fresh 19/committed 19/enrich 6/conf 1 | - | 挑词完成 |
+| 122 | § 6 | 56 | 13258 | picked 39/fresh 19/committed 19/enrich 6/conf 1 | 1:5/0 | 完成 |
 | 123 | § 7 | 78 | 10353 | picked 47/fresh 27/committed 27/enrich 19/conf 4 | - | 挑词完成 |
 | 124 | § 8 | 15 | 2654 | picked 14/fresh 0/committed 0/enrich 6/conf 0 | 1:6/0 2:1/0 | 完成 |
 | 125 | § 9 | 7 | 947 | picked 3/fresh 0/committed 0/enrich 1/conf 0 | 1:4/0 2:1/0 | 完成 |
@@ -247,8 +247,8 @@
 | 168 | § 2 | 43 | 4815 | picked 27/fresh 6/committed 6/enrich 15/conf 6 | 1:3/0 | 完成 |
 | 169 | § 3 | 91 | 13438 | picked 96/fresh 34/committed 34/enrich 6/conf 0 | - | 挑词完成 |
 | 170 | § 4 | 40 | 6870 | picked 47/fresh 12/committed 12/enrich 34/conf 4 | 1:3/0 | 完成 |
-| 171 | § 5 | 53 | 8173 | picked 67/fresh 30/committed 30/enrich 12/conf 0 | - | 挑词完成 |
-| 172 | § 6 | 54 | 7610 | picked 68/fresh 33/committed 33/enrich 30/conf 5 | - | 挑词完成 |
+| 171 | § 5 | 53 | 8173 | picked 67/fresh 30/committed 30/enrich 12/conf 0 | 1:5/0 | 完成 |
+| 172 | § 6 | 54 | 7610 | picked 68/fresh 33/committed 33/enrich 30/conf 5 | 1:5/0 | 完成 |
 | 173 | § 7 | 43 | 7787 | picked 49/fresh 8/committed 8/enrich 33/conf 2 | 1:3/0 | 完成 |
 | 174 | XXIX THE CÆSARS BETWEEN THE SEA AND THE GREAT PLAINS OF THE OLD WORLD[ | 12 | 239 | picked 1/fresh 0/committed 0/enrich 8/conf 0 | 1:3/0 2:1/0 | 完成 |
 | 175 | § 1 | 88 | 13318 | picked 81/fresh 22/committed 22/enrich 0/conf 0 | - | 挑词完成 |
@@ -256,7 +256,7 @@
 | 177 | § 3 | 38 | 4833 | picked 37/fresh 15/committed 15/enrich 60/conf 4 | 1:3/0 | 完成 |
 | 178 | § 4[262] | 136 | 20355 | picked 103/fresh 30/committed 30/enrich 15/conf 3 | - | 挑词完成 |
 | 179 | § 5 | 113 | 15006 | picked 105/fresh 29/committed 29/enrich 30/conf 3 | - | 挑词完成 |
-| 180 | § 6 | 50 | 8517 | picked 44/fresh 13/committed 13/enrich 29/conf 7 | - | 挑词完成 |
+| 180 | § 6 | 50 | 8517 | picked 44/fresh 13/committed 13/enrich 29/conf 7 | 1:5/0 | 完成 |
 | 181 | XXX THE BEGINNINGS, THE RISE, AND THE DIVISIONS OF CHRISTIANITY | 21 | 411 | picked 2/fresh 2/committed 2/enrich 13/conf 1 | 1:6/0 2:2/0 | 完成 |
 | 182 | § 1 | 46 | 6736 | picked 42/fresh 13/committed 13/enrich 2/conf 0 | 1:3/0 | 完成 |
 | 183 | § 2 | 149 | 20306 | picked 132/fresh 50/committed 50/enrich 13/conf 1 | - | 挑词完成 |
@@ -299,7 +299,7 @@
 | 220 | § 9 | 46 | 8081 | picked 65/fresh 14/committed 14/enrich 14/conf 4 | 1:3/0 | 完成 |
 | 221 | § 10 | 119 | 16954 | picked 145/fresh 39/committed 39/enrich 14/conf 3 | - | 挑词完成 |
 | 222 | §11 | 45 | 5466 | picked 45/fresh 7/committed 7/enrich 39/conf 1 | 1:3/0 | 完成 |
-| 223 | § 12 | 56 | 7150 | picked 61/fresh 12/committed 12/enrich 7/conf 0 | - | 挑词完成 |
+| 223 | § 12 | 56 | 7150 | picked 61/fresh 12/committed 12/enrich 7/conf 0 | 1:5/0 | 完成 |
 | 224 | § 13[359] | 108 | 15796 | picked 133/fresh 34/committed 34/enrich 12/conf 2 | - | 挑词完成 |
 | 225 | § 14 | 72 | 10689 | picked 61/fresh 17/committed 17/enrich 34/conf 3 | - | 挑词完成 |
 | 226 | XXXIV THE GREAT EMPIRE OF JENGIS KHAN AND HIS SUCCESSORS (The Age of t | 22 | 426 | picked 0/fresh 0/committed 0/enrich 17/conf 4 | 1:5/0 | 完成 |
@@ -336,7 +336,7 @@
 | 257 | § 6 | 63 | 12276 | picked 82/fresh 17/committed 17/enrich 22/conf 4 | - | 挑词完成 |
 | 258 | § 7 | 48 | 5935 | picked 33/fresh 7/committed 7/enrich 17/conf 2 | 1:3/0 | 完成 |
 | 259 | § 8 | 48 | 7063 | picked 35/fresh 8/committed 8/enrich 7/conf 0 | 1:3/0 | 完成 |
-| 260 | § 9 | 50 | 7051 | picked 44/fresh 5/committed 5/enrich 8/conf 2 | - | 挑词完成 |
+| 260 | § 9 | 50 | 7051 | picked 44/fresh 5/committed 5/enrich 8/conf 2 | 1:5/0 | 完成 |
 | 261 | § 10 | 32 | 4786 | picked 30/fresh 3/committed 3/enrich 5/conf 0 | 1:5/0 | 完成 |
 | 262 | § 11 | 77 | 16138 | picked 114/fresh 23/committed 23/enrich 3/conf 1 | - | 挑词完成 |
 | 263 | § 12[415] | 117 | 17433 | picked 96/fresh 18/committed 18/enrich 23/conf 2 | - | 挑词完成 |
@@ -347,7 +347,7 @@
 | 268 | § 5 | 82 | 12689 | picked 62/fresh 14/committed 14/enrich 7/conf 1 | - | 挑词完成 |
 | 269 | § 6 | 87 | 13654 | picked 90/fresh 18/committed 18/enrich 14/conf 3 | - | 挑词完成 |
 | 270 | § 7[434] | 47 | 7843 | picked 76/fresh 13/committed 13/enrich 18/conf 4 | 1:3/0 | 完成 |
-| 271 | § 8 | 49 | 5545 | picked 27/fresh 8/committed 8/enrich 13/conf 2 | - | 挑词完成 |
+| 271 | § 8 | 49 | 5545 | picked 27/fresh 8/committed 8/enrich 13/conf 2 | 1:5/0 | 完成 |
 | 272 | § 9 | 138 | 16991 | picked 128/fresh 43/committed 43/enrich 8/conf 0 | - | 挑词完成 |
 | 273 | § 10 | 163 | 20022 | picked 122/fresh 30/committed 30/enrich 43/conf 10 | - | 挑词完成 |
 | 274 | § 11 | 110 | 12131 | picked 97/fresh 22/committed 22/enrich 30/conf 6 | - | 挑词完成 |
@@ -370,7 +370,7 @@
 | 291 | § 7 | 16 | 2585 | picked 10/fresh 3/committed 3/enrich 26/conf 2 | 1:6/0 2:2/0 | 完成 |
 | 292 | § 8 | 147 | 23949 | picked 125/fresh 19/committed 19/enrich 3/conf 0 | - | 挑词完成 |
 | 293 | § 9 | 121 | 19290 | picked 124/fresh 15/committed 15/enrich 19/conf 4 | - | 挑词完成 |
-| 294 | § 10 | 52 | 8123 | picked 60/fresh 10/committed 10/enrich 14/conf 3 | - | 挑词完成 |
+| 294 | § 10 | 52 | 8123 | picked 60/fresh 10/committed 10/enrich 14/conf 3 | 1:5/0 | 完成 |
 | 295 | § 11 | 70 | 9493 | picked 63/fresh 13/committed 13/enrich 10/conf 1 | - | 挑词完成 |
 | 296 | § 12 | 10 | 2215 | picked 12/fresh 3/committed 3/enrich 13/conf 1 | 1:4/0 2:2/0 | 完成 |
 | 297 | § 13 | 29 | 5597 | picked 36/fresh 8/committed 8/enrich 3/conf 0 | 1:5/0 | 完成 |
@@ -390,7 +390,7 @@
 | 311 | § 13 | 33 | 7545 | picked 51/fresh 8/committed 8/enrich 14/conf 3 | 1:5/0 | 完成 |
 | 312 | § 14 | 79 | 10061 | picked 63/fresh 0/committed 0/enrich 1/conf 0 | - | 挑词完成 |
 | 313 | § 15 | 61 | 7625 | picked 57/fresh 14/committed 14/enrich 13/conf 2 | - | 挑词完成 |
-| 314 | § 1 | 50 | 8442 | picked 60/fresh 6/committed 6/enrich 14/conf 3 | - | 挑词完成 |
+| 314 | § 1 | 50 | 8442 | picked 60/fresh 6/committed 6/enrich 14/conf 3 | 1:5/0 | 完成 |
 | 315 | § 2 | 40 | 6813 | picked 45/fresh 8/committed 8/enrich 6/conf 0 | 1:3/0 | 完成 |
 | 316 | § 3 | 23 | 4145 | picked 23/fresh 4/committed 4/enrich 8/conf 1 | 1:5/0 | 完成 |
 | 317 | § 4 | 89 | 15862 | picked 109/fresh 14/committed 14/enrich 4/conf 0 | - | 挑词完成 |
