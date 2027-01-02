@@ -67,7 +67,7 @@ function run() {
   // 2) 预跑离线一键挑词（stage-dict-batch：单进程、词典只加载一次）
   const bundle = join('new/ai-pipeline/dist/stage-dict-batch.mjs');
   const args = existsSync(bundle) ? [bundle] : ['node_modules/vite-node/vite-node.mjs', 'new/ai-pipeline/stage-dict-batch.ts'];
-  log(`[dict] 预跑 ${next.key} …`);
+  log(`[dict] 预跑 ${next.key} …（非正文由 stage-dict-batch 按 pure.mjs 统一规则跳过，不入生词本）`);
   const r = spawnSync(process.execPath, args, {
     cwd: ROOT, env: { ...process.env, BOOK: next.key }, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024, timeout: 2 * 60 * 60 * 1000,
   });

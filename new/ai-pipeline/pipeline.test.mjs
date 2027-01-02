@@ -15,6 +15,9 @@ import {
   parseAdvanceBlocks,
   saveModeOfLine,
   tallySaveModes,
+  isDeferredArticle,
+  splitDeferredArticles,
+  cleanupNonBodyVocab,
 } from './pure.mjs'
 
 test('roundSentenceLimit: default, override, invalid', () => {
@@ -163,4 +166,105 @@ test('pickNextQueueEntry: next unfinished after current, skip completed/missing/
   assert.equal(pickNextQueueEntry(entries, '').no, 1)
   assert.equal(pickNextQueueEntry([{ no: 1, key: 'a', status: '已完成' }], 'a'), null)
   assert.equal(pickNextQueueEntry([], 'a'), null)
+})
+
+test('isDeferredArticle: non-body titles unified for dict and AI skip', () => {
+  for (const title of [
+    'INDEX', 'FOOTNOTES:', 'CHRONOLOGICAL TABLE',
+    'TIME CHARTS AND CHRONOLOGICAL TABLE', 'APPENDIX', 'BIBLIOGRAPHY',
+    'GLOSSARY', "TRANSCRIBER'S NOTE", 'INDEX OF NAMES', '附录', '脚注',
+  ]) {
+    assert.equal(isDeferredArticle({ title }), true, title)
+  }
+  for (const title of [
+    'THE GREEK CITIES', 'AN HISTORICAL READING LIST', '§ 1. The Beginnings of the Latins.',
+    'THE OUTLINE OF HISTORY', '', null,
+  ]) {
+    assert.equal(isDeferredArticle({ title }), false, String(title))
+  }
+  assert.equal(isDeferredArticle(null), false)
+  const { body, deferred } = splitDeferredArticles([
+    { index: 1, title: 'BODY' },
+    { index: 2, title: 'INDEX' },
+    { index: 3, title: 'FOOTNOTES:' },
+    { index: 4, title: '§ 5.' },
+  ])
+  assert.deepEqual(body.map((a) => a.index), [1, 4])
+  assert.deepEqual(deferred.map((a) => a.index), [2, 3])
+})
+
+const SKIP = { key: 'saved:book:b:319', title: 'INDEX' }
+const BODY = { articleId: 'BODY', fileName: 'saved:book:b:010', sentenceId: 's001', sentenceText: 'A body line.' }
+const SKIP_REF = { articleId: 'INDEX', fileName: SKIP.key, sentenceId: 's001', sentenceText: 'Index line.' }
+
+test('cleanupNonBodyVocab: removes only-skip items (incl. Tatoeba-only), writes tombstones', () => {
+  const lib = {
+    items: [
+      { id: 'vocab:aryan', lemma: 'aryan', source: SKIP_REF, contexts: [], examples: [{ text: 'Tatoeba line.' }] },
+      { id: 'vocab:keep', lemma: 'keep', source: BODY, contexts: [], examples: [] },
+    ],
+    articleEntries: [
+      { articleId: SKIP.key, lemma: 'aryan', sentenceId: 's001', sentenceText: 'Index line.' },
+    ],
+    sentenceTexts: { [`${SKIP.key}\u0000s001`]: 'Index line.', [`${BODY.fileName}\u0000s001`]: 'A body line.' },
+    tombstones: [],
+  }
+  const r = cleanupNonBodyVocab(lib, [SKIP], { now: '2027-01-02T00:00:00.000Z' })
+  assert.equal(r.changed, true)
+  assert.equal(r.removedEntries, 1)
+  assert.equal(r.removedItems, 1)
+  assert.equal(r.tatoebaOnlyRemoved, 1)
+  assert.equal(r.removedSentenceTextCount, 1)
+  assert.deepEqual(r.library.items.map((x) => x.id), ['vocab:keep'])
+  assert.equal(r.library.articleEntries.length, 0)
+  assert.deepEqual(Object.keys(r.library.sentenceTexts), [`${BODY.fileName}\u0000s001`])
+  assert.deepEqual(r.library.tombstones.map((t) => t.key), [
+    `article:${SKIP.key}\u0000aryan`,
+    'item:vocab:aryan',
+  ])
+  // 幂等：再跑一次无变化、不重复墓碑
+  const r2 = cleanupNonBodyVocab(r.library, [SKIP], { now: '2027-01-02T00:00:01.000Z' })
+  assert.equal(r2.changed, false)
+  assert.equal(r2.library.tombstones.length, 2)
+})
+
+test('cleanupNonBodyVocab: shared item keeps body refs, drops skipped refs', () => {
+  const lib = {
+    items: [
+      {
+        id: 'vocab:aryan', lemma: 'aryan', source: SKIP_REF,
+        contexts: [SKIP_REF, BODY], examples: [SKIP_REF],
+      },
+    ],
+    articleEntries: [
+      { articleId: SKIP.key, lemma: 'aryan' },
+      { articleId: BODY.fileName, lemma: 'aryan' },
+    ],
+  }
+  const r = cleanupNonBodyVocab(lib, [SKIP], { now: '2027-01-02T00:00:00.000Z' })
+  assert.equal(r.removedEntries, 1)
+  assert.equal(r.removedItems, 0)
+  assert.equal(r.library.items.length, 1)
+  assert.equal(r.library.items[0].source.articleId, 'BODY')
+  assert.deepEqual(r.library.items[0].contexts, [BODY])
+  assert.deepEqual(r.library.items[0].examples, [])
+  assert.equal(r.library.articleEntries.length, 1)
+  assert.equal(r.library.articleEntries[0].articleId, BODY.fileName)
+  assert.equal(r.library.tombstones.length, 1)
+})
+
+test('cleanupNonBodyVocab: user-touched item and excludeTitles guard', () => {
+  const lib = {
+    items: [
+      { id: 'vocab:aryan', lemma: 'aryan', source: SKIP_REF, contexts: [], examples: [], note: '我记的笔记' },
+      { id: 'vocab:caspian', lemma: 'caspian', source: { articleId: 'INDEX' }, contexts: [], examples: [] },
+    ],
+    articleEntries: [{ articleId: SKIP.key, lemma: 'aryan' }],
+  }
+  const r = cleanupNonBodyVocab(lib, [SKIP], { excludeTitles: ['INDEX'] })
+  // 有笔记的词条不整条删除，只清掉被跳过篇目的归属；标题撞名被排除时不按标题误删
+  assert.equal(r.removedItems, 0)
+  assert.deepEqual(r.library.items.map((x) => x.id), ['vocab:aryan', 'vocab:caspian'])
+  assert.equal(r.library.items[0].source, null)
+  assert.equal(r.library.items[1].source.articleId, 'INDEX')
 })

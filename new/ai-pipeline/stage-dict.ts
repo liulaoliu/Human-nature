@@ -1,6 +1,7 @@
 // Stage 1 — headless equivalent of「一键处理（自动挑词）→ 加入生词本」for one article.
 // Usage: BOOK=elements-of-style IDX=1 node_modules/.bin/vite-node new/ai-pipeline/stage-dict.ts
 import path from 'node:path'
+import { readFileSync } from 'node:fs'
 import {
   API,
   WORK_DIR,
@@ -15,6 +16,7 @@ import {
   saveState,
 } from './lib'
 import { acquireLock, releaseLock } from './lock'
+import { isDeferredArticle } from './pure.mjs'
 import { dictionary, mwldLookupWord } from '../../src/adapters/dictionary'
 import { loadTatoeba, tatoebaExamples } from '../../src/adapters/tatoeba'
 import { enrichWithDict } from '../../src/core/dictEnrich'
@@ -61,6 +63,20 @@ async function main() {
   const out = (s: string) => {
     log.push(s)
     process.stdout.write(s + '\n')
+  }
+  // 与 daily.mjs / stage-dict-batch.ts 共用非正文判定：脚注/索引/年表不做 AI 翻译，
+  // 也不该由离线 dict 挑词入生词本（历史污染根因）。
+  if (process.env.ALLOW_NONBODY !== '1') {
+    let title = state.title ?? ''
+    try {
+      const bm = JSON.parse(readFileSync(path.join('new', 'reading-progress', book + '.json'), 'utf8').replace(/^\uFEFF/, ''))
+      const hit = (bm.manifest || []).find((e: any) => Number(e.index) === idx)
+      if (hit?.title) title = String(hit.title)
+    } catch {}
+    if (isDeferredArticle({ title })) {
+      out(`[dict] skip non-body ${id}: ${title} (set ALLOW_NONBODY=1 to override)`)
+      return
+    }
   }
   out(`[dict] ${id} (${new Date().toISOString()})`)
 

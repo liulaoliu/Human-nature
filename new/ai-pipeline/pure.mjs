@@ -9,6 +9,19 @@ export const AUTO_PICK_NORMAL = '20-30'
 export const AUTO_PICK_HEADING = '8-12'
 export const HEADING_AUTO_CAP = 12
 
+// 非正文（脚注/索引/年表/表格/附录等）统一分类：daily 跳过 AI 翻译、dict 阶段不挑词入生词本。
+// 一处定义，daily.mjs / stage-dict-batch.ts / stage-dict.ts 共用，避免规则漂移后再次污染词库。
+export const DEFERRED_TITLE_RE = /(footnotes?|chronological table|time charts?|^index\b|\bindex of\b|appendix|bibliograph\w*|glossary|transcriber'?s? note|脚注|索引|附录|年表|图表|版权|致谢)/i
+export function isDeferredArticle(a) {
+  return DEFERRED_TITLE_RE.test(String(a?.title ?? ''))
+}
+export function splitDeferredArticles(articles = []) {
+  const body = []
+  const deferred = []
+  for (const a of articles) (isDeferredArticle(a) ? deferred : body).push(a)
+  return { body, deferred }
+}
+
 export function roundSentenceLimit(env = {}) {
   const n = Number(env.ROUND_SENTENCE_LIMIT ?? DEFAULT_ROUND_SENTENCE_LIMIT)
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_ROUND_SENTENCE_LIMIT
@@ -133,4 +146,131 @@ export function extractAutoVocabTable(raw, { maxWords = MAX_AUTO_WORDS, normWord
     .filter((w) => /^[A-Za-z][A-Za-z'\- ]*$/.test(w))
     .join('\n')
   return { table, words, lines: tableLines.length }
+}
+
+// 清理「非正文被跳过（done.skipped + reason='non-body'）但 dict 已把词加入生词本」的历史污染。
+// 纯函数：输入整份词库与目标篇目 [{ key: 'saved:book:<book>:<NNN>', title }]，返回新词库与统计。
+// 口径：只由目标篇目引入的词条整条删除（含只剩 Tatoeba 例句的残留）；正文篇也收录/引用的共享词条
+// 保留，只剔除目标篇目的 articleEntries / source / contexts / examples；写墓碑防旧备份复活。
+// 归属键与 src/core/articleReset.ts:30 的 refBelongs 一致（articleId 或 fileName 命中别名）。
+export function cleanupNonBodyVocab(library, targets = [], opts = {}) {
+  const now = opts.now ?? new Date().toISOString()
+  const exactIds = new Set(targets.map((t) => t.key))
+  const excludeTitles = new Set(opts.excludeTitles ?? [])
+  const keys = new Set([
+    ...exactIds,
+    ...targets.map((t) => t.title).filter((t) => t && !excludeTitles.has(t)),
+  ])
+  const refBelongs = (ref) =>
+    !!ref && ((!!ref.articleId && keys.has(ref.articleId)) || (!!ref.fileName && keys.has(ref.fileName)))
+
+  const entries = library.articleEntries ?? []
+  const removedEntries = entries.filter((e) => exactIds.has(e.articleId))
+  const targetLemmas = new Set(removedEntries.map((e) => e.lemma))
+  const bodyEntryLemmas = new Set(
+    entries.filter((e) => !exactIds.has(e.articleId) && targetLemmas.has(e.lemma)).map((e) => e.lemma),
+  )
+
+  const items = []
+  const removedItems = []
+  let tatoebaOnlyRemoved = 0
+  for (const item of library.items) {
+    const contexts = item.contexts ?? []
+    const examples = item.examples ?? []
+    const sourceHit = refBelongs(item.source)
+    const contextsHit = contexts.some(refBelongs)
+    const examplesHit = examples.some(refBelongs)
+    const linked = targetLemmas.has(item.lemma) || sourceHit || contextsHit || examplesHit
+    if (!linked) {
+      items.push(item)
+      continue
+    }
+    const nextContexts = contextsHit ? contexts.filter((c) => !refBelongs(c)) : contexts
+    const nextExamples = examplesHit ? examples.filter((e) => !refBelongs(e)) : examples
+    let nextSource = item.source
+    if (sourceHit) {
+      const fallback = nextContexts[0]
+      nextSource = fallback
+        ? {
+            articleId: fallback.articleId,
+            fileName: fallback.fileName ?? null,
+            sentenceId: fallback.sentenceId ?? null,
+            sentenceText: fallback.sentenceText ?? '',
+          }
+        : null
+    }
+    const hasBodyRef = [nextSource, ...nextContexts, ...nextExamples].some(
+      (r) => r && (r.articleId || r.fileName),
+    )
+    const userTouched =
+      !!item.note ||
+      Object.values(item.fieldSources ?? {}).includes('manual') ||
+      (item.reviewState?.repetitions ?? 0) > 0 ||
+      !!item.reviewState?.due
+    if (targetLemmas.has(item.lemma) && !hasBodyRef && !bodyEntryLemmas.has(item.lemma) && !userTouched) {
+      removedItems.push(item)
+      if ((item.examples ?? []).some((e) => !e.articleId && !e.fileName)) tatoebaOnlyRemoved++
+      continue
+    }
+    if (sourceHit || contextsHit || examplesHit) {
+      items.push({ ...item, source: nextSource, contexts: nextContexts, examples: nextExamples, updatedAt: now })
+    } else {
+      items.push(item)
+    }
+  }
+
+  const nextEntries = entries.filter((e) => !exactIds.has(e.articleId))
+  let sentenceTexts = library.sentenceTexts
+  let removedSentenceTextCount = 0
+  if (sentenceTexts) {
+    const kept = {}
+    for (const [k, v] of Object.entries(sentenceTexts)) {
+      if (keys.has(k.split('\u0000')[0] ?? '')) {
+        removedSentenceTextCount++
+        continue
+      }
+      kept[k] = v
+    }
+    if (removedSentenceTextCount) sentenceTexts = kept
+  }
+
+  let next = {
+    ...library,
+    items,
+    ...(library.articleEntries !== undefined ? { articleEntries: nextEntries } : {}),
+  }
+  if (removedSentenceTextCount) {
+    if (sentenceTexts && Object.keys(sentenceTexts).length > 0) next.sentenceTexts = sentenceTexts
+    else delete next.sentenceTexts
+  }
+  // 墓碑键格式与 src/core/vocab/tombstones.ts:16,20 保持一致。
+  const addTomb = (tombstone) => {
+    const list = next.tombstones ?? []
+    const idx = list.findIndex((t) => t.key === tombstone.key)
+    if (idx >= 0) {
+      if (Date.parse(list[idx].at) >= Date.parse(tombstone.at)) return
+      const tombstones = list.slice()
+      tombstones[idx] = tombstone
+      next = { ...next, tombstones }
+    } else {
+      next = { ...next, tombstones: [...list, tombstone] }
+    }
+  }
+  for (const e of removedEntries) {
+    addTomb({ kind: 'article', key: `article:${e.articleId}\u0000${e.lemma}`, at: now, lemma: e.lemma })
+  }
+  for (const it of removedItems) {
+    addTomb({ kind: 'item', key: `item:${it.id}`, at: now, lemma: it.lemma })
+  }
+
+  return {
+    library: next,
+    removedEntries: removedEntries.length,
+    removedItems: removedItems.length,
+    removedItemIds: removedItems.map((it) => it.id),
+    tatoebaOnlyRemoved,
+    removedSentenceTextCount,
+    tombstonesAdded: removedEntries.length + removedItems.length,
+    changed: removedEntries.length > 0 || removedItems.length > 0 || removedSentenceTextCount > 0,
+  }
 }

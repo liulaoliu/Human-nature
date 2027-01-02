@@ -1802,6 +1802,12 @@ async function releaseLock(dir) {
   await rm(dir, { recursive: true, force: true });
 }
 
+// new/ai-pipeline/pure.mjs
+var DEFERRED_TITLE_RE = /(footnotes?|chronological table|time charts?|^index\b|\bindex of\b|appendix|bibliograph\w*|glossary|transcriber'?s? note|脚注|索引|附录|年表|图表|版权|致谢)/i;
+function isDeferredArticle(a) {
+  return DEFERRED_TITLE_RE.test(String(a?.title ?? ""));
+}
+
 // new/ai-pipeline/stage-dict-batch.ts
 init_dictionary();
 
@@ -2020,6 +2026,10 @@ async function dictOne(book, idx, dictReady, cache) {
     if (!dict2) throw new Error("dictionary not loaded");
     const tatoebaOk = dictReady.tatoebaOk;
     const doc = await loadDoc(id);
+    if (process.env.ALLOW_NONBODY !== "1" && isDeferredArticle({ title: doc.title })) {
+      out(`[dict-batch] skip non-body ${id}: ${doc.title}`);
+      return;
+    }
     const sentences = doc.sentences;
     const words = pickAboveLevelWords(dict2, sentences.map((s) => s.text).join(" "), level, Number.POSITIVE_INFINITY);
     const picked = batchItemsFromWords(sentences, words, "dict");
@@ -2183,6 +2193,17 @@ async function dictOne(book, idx, dictReady, cache) {
 async function main() {
   const book = process.env.BOOK ?? "the-outline-of-history";
   const only = String(process.env.IDX ?? "").trim();
+  const allowNonBody = process.env.ALLOW_NONBODY === "1";
+  const mp = path3.join("new", "reading-progress", book + ".json");
+  const titleById = /* @__PURE__ */ new Map();
+  try {
+    const bm = JSON.parse(readFileSync(mp, "utf8").replace(/^\uFEFF/, ""));
+    for (const e of bm.manifest || []) {
+      const i = Number(e.index);
+      if (i > 0 && e.title) titleById.set(i, String(e.title));
+    }
+  } catch {
+  }
   let indices = [];
   if (only) {
     indices = only.split(",").map((s) => Number(s.trim())).filter((n) => n > 0);
@@ -2194,7 +2215,6 @@ async function main() {
         if (/^\d+\.json$/.test(f)) all.push(Number(f.slice(0, -5)));
       }
     }
-    const mp = path3.join("new", "reading-progress", book + ".json");
     try {
       const bm = JSON.parse(readFileSync(mp, "utf8").replace(/^\uFEFF/, ""));
       for (const e of bm.manifest || []) {
@@ -2215,6 +2235,18 @@ async function main() {
       }
       indices.push(i);
     }
+  }
+  if (!allowNonBody) {
+    const kept = [];
+    for (const i of indices) {
+      const title = titleById.get(i) ?? "";
+      if (title && isDeferredArticle({ title })) {
+        console.log(`[dict-batch] skip non-body ${i}: ${title}`);
+        continue;
+      }
+      kept.push(i);
+    }
+    indices = kept;
   }
   if (!indices.length) {
     console.log("[dict-batch] nothing to do");

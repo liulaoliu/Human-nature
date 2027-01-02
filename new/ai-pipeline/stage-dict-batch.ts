@@ -20,6 +20,7 @@ import {
   type LoadedLibrary,
 } from './lib'
 import { acquireLock, releaseLock } from './lock'
+import { isDeferredArticle } from './pure.mjs'
 import { dictionary, mwldLookupWord } from '../../src/adapters/dictionary'
 import { loadTatoeba, tatoebaExamples } from '../../src/adapters/tatoeba'
 import { enrichWithDict, needsDictEnrich } from '../../src/core/dictEnrich'
@@ -83,6 +84,11 @@ async function dictOne(
     if (!dict) throw new Error('dictionary not loaded')
     const tatoebaOk = dictReady.tatoebaOk
     const doc = await loadDoc(id)
+    // 双保险：即使绕过 main() 直接调 dictOne，也不给非正文挑词入生词本。
+    if (process.env.ALLOW_NONBODY !== '1' && isDeferredArticle({ title: doc.title })) {
+      out(`[dict-batch] skip non-body ${id}: ${doc.title}`)
+      return
+    }
     const sentences: Sentence[] = doc.sentences
     const words = pickAboveLevelWords(dict, sentences.map((s) => s.text).join(' '), level, Number.POSITIVE_INFINITY)
     const picked = batchItemsFromWords(sentences, words, 'dict')
@@ -265,6 +271,16 @@ async function dictOne(
 async function main() {
   const book = process.env.BOOK ?? 'the-outline-of-history'
   const only = String(process.env.IDX ?? '').trim()
+  const allowNonBody = process.env.ALLOW_NONBODY === '1'
+  const mp = path.join('new', 'reading-progress', book + '.json')
+  const titleById = new Map<number, string>()
+  try {
+    const bm = JSON.parse(readFileSync(mp, 'utf8').replace(/^\uFEFF/, ''))
+    for (const e of bm.manifest || []) {
+      const i = Number(e.index)
+      if (i > 0 && e.title) titleById.set(i, String(e.title))
+    }
+  } catch {}
   let indices: number[] = []
   if (only) {
     indices = only.split(',').map((s) => Number(s.trim())).filter((n) => n > 0)
@@ -278,7 +294,6 @@ async function main() {
         if (/^\d+\.json$/.test(f)) all.push(Number(f.slice(0, -5)))
       }
     }
-    const mp = path.join('new', 'reading-progress', book + '.json')
     try {
       const bm = JSON.parse(readFileSync(mp, 'utf8').replace(/^\uFEFF/, ''))
       for (const e of bm.manifest || []) {
@@ -297,6 +312,18 @@ async function main() {
       }
       indices.push(i)
     }
+  }
+  if (!allowNonBody) {
+    const kept: number[] = []
+    for (const i of indices) {
+      const title = titleById.get(i) ?? ''
+      if (title && isDeferredArticle({ title })) {
+        console.log(`[dict-batch] skip non-body ${i}: ${title}`)
+        continue
+      }
+      kept.push(i)
+    }
+    indices = kept
   }
   if (!indices.length) {
     console.log('[dict-batch] nothing to do')

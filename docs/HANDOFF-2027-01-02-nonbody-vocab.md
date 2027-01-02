@@ -1,10 +1,7 @@
 # 2027-01-02 待解决：非正文文章被跳过，但离线 dict 已把生词加入生词本
 
-> 给下一位接手的优先任务。**先看完本文件再继续跑 `daily.mjs` / `prefetch-next.mjs`**：
-> 书单还有 194 本书未导入，继续预取会继续污染词库。2027-01-01 那轮完成的是写库/读库/快照优化（见 `docs/HANDOFF.md`）。
-> 2027-01-02 14:13 复核：HEAD `bedbf82` 仅写入交接文档，A/B/C 修复**尚未实施**；
-> 只读 SQLite 实测数字与本文一致（items=28119、entries=32699、skipped 14 篇 / 390 条），
-> `work/prefetch-next.lock` 不存在、无后台预取在跑，可安全按下面顺序开工。
+> **已解决（2027-01-02 14:26）**：A/B/C 全部实施并验收，见文末「六、修复完成记录」。
+> 以下一至五节保留为根因分析与历史验收标准。
 
 ## 一、用户反馈
 
@@ -94,3 +91,20 @@
 - 清理可复用：`src/core/articleReset.ts:73`（`stripArticleFromLibrary`，注意 Tatoeba 残留坑）、`src/core/articleVocab.ts:166`（`removeArticleEntry`）、`src/core/vocab/tombstones.ts`、`src/core/articlePackage.ts`（别名）。
 - 2027-01-01 刚完成的写库优化提交（不要回退）：`879897e`（delta diff）、`7f862eb`（30min 后台快照）、`50cc14f`（dict 批处理复用/只扫新增）、`80f7d6e`（进程缓存 + 多篇复用）、`d38319b`（PUT 回退告警）、`dd1883a`（文档）。
 - 现状交接：`new/ai-pipeline/HANDOFF.md`、`docs/HANDOFF.md`；测试/门禁规则：`docs/TESTING.md`。
+
+## 六、修复完成记录（2027-01-02 14:26）
+
+### A 防新增（已实施）
+- `pure.mjs` 新增 `DEFERRED_TITLE_RE` / `isDeferredArticle(a)` / `splitDeferredArticles(articles)`；`daily.mjs` 删除本地 `DEFERRED_RE`/`isDeferred` 并改用共享规则。
+- `stage-dict-batch.ts` 在 main 选篇与 `dictOne` 内两道拦截非正文（支持显式 `IDX`，调试可用 `ALLOW_NONBODY=1`）；`stage-dict.ts` 用 manifest/state 标题同样拦截；`prefetch-next.mjs` 日志提示。已 `build-bundles.mjs` 重建 `dist/`。
+- 回归：`BOOK=the-outline-of-history IDX=319 node new/ai-pipeline/dist/stage-dict-batch.mjs` → `[dict-batch] skip non-body 319: CHRONOLOGICAL TABLE`、`nothing to do`。
+
+### B 清历史（已实施，先备份后写库）
+- 备份：`data/backups/xueba-before-nonbody-cleanup-2027-01-02.db`（251MB 一致性副本，wal=0）与 `new/ai-pipeline/backup/vocab-baseline-before-nonbody-cleanup-2027-01-02.json.gz`。
+- 纯函数 `pure.mjs` 新增 `cleanupNonBodyVocab(library, targets, opts)`：按 `saved:book:<book>:<NNN>` 精确归属清 `articleEntries` / `source` / `contexts` / `examples` / `sentenceTexts`；只由 skipped 引入的词条整条删除（含 184 条 Tatoeba-only 残留），共享词条只去归属；写 `item:` / `article:` 墓碑与 `src/core/vocab/tombstones.ts` 同口径；`userTouched`（笔记 / manual / 复习进度）与 `excludeTitles` 保护。
+- 脚本 `new/ai-pipeline/cleanup-nonbody-vocab.ts`（默认 dry-run，`--apply` 才备份+写库，写后在每个目标 state 记 `stages.nonBodyCleanup`；不清 `stages.dict` 以保留历史，`daily` 不会重跑已 done 篇目）。
+- 实测 dry-run / apply 一致：`removedEntries=390`、`removedItems=374`（其中 Tatoeba-only=184）、`sentenceTexts -534`、`tombstones +764`；`saveLibrarySmart` 以 `mode=delta`（2089 changes）保存。
+- 写后核对：`vocab_items 28119→27745`、`vocab_article_entries 32699→32309`、skipped 319–332 entries=0、`/api/store/vocab/meta` count=27745；共享词 `aryan` 等仅剩正文归属（如 059/063/066/074/078/091），16 条共享词条全部保留。
+
+### C 测试（已实施）
+- `new/ai-pipeline/pipeline.test.mjs` 新增 `isDeferredArticle` 正反例、split 与 `cleanupNonBodyVocab` 三项测试（only-skip 整删+墓碑+幂等、shared 保留正文归属、userTouched/excludeTitles 保护）；`node --test` 15/15 通过。

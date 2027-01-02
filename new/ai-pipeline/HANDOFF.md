@@ -84,7 +84,7 @@
 
 ## 6. 接下来要做的（按优先级）
 
-0. **优先解决非正文跳过但仍入生词本的问题**：按 `docs/HANDOFF-2027-01-02-nonbody-vocab.md` 修 `DEFERRED_RE`/`stage-dict-batch`/`prefetch-next` 并清理已有污染（先别继续 daily / prefetch，别让后续书继续复现）。
+0. ~~**优先解决非正文跳过但仍入生词本的问题**~~ **已于 2027-01-02 14:26 完成**：规则统一 `pure.mjs:isDeferredArticle`，dict 两道拦截；`cleanup-nonbody-vocab.ts`（默认 dry-run，`--apply` 备份+写库）清理 390 entries / 374 items；详见 `docs/HANDOFF-2027-01-02-nonbody-vocab.md` §六。
 1. **写 raw / 继续阅读任务**：先处理 §1 里的 `132`、`150`，再按 §3 循环：`daily --quota=<更大值> --batch=4` → 写 PENDING raw → 重跑 daily → 循环 → 定期 `finalize.mjs`。
    - 注意当日配额：2027-01-02 已重置为 0（默认 300）；若本日要继续推进可指定更大值（先完成第 0 条）。
 2. 需要时可继续优化管线：保持“只动 `new/ai-pipeline/`、不改 `src/`、`server/`、`tools/`”的原则；纯判断/解析先抽 `pure.mjs` 并补 `pipeline.test.mjs`；改 `stage-*.ts` 后 `node new/ai-pipeline/build-bundles.mjs` 重建 dist（daily 也会在源文件较新时自动重建）。
@@ -92,8 +92,9 @@
 
 ## 7. 关键文件地图（全部在 `new/ai-pipeline/`）
 
-- `pure.mjs`：无 I/O 纯函数（`MERGED_CHUNK`、`DEFAULT_ROUND_SENTENCE_LIMIT`、`DEFAULT_BATCH`、`MAX_AUTO_WORDS`、`roundSentenceLimit`、`isHeadingOnly`、`autoPickRange`、`buildAutoVocabPrompt`、`extractAutoVocabTable`、`pickNextQueueEntry`、`parseAdvanceBlocks`、`saveModeOfLine`、`tallySaveModes`）。
-- `pipeline.test.mjs`：`node --test` 单测（11 项）。
+- `pure.mjs`：无 I/O 纯函数（`MERGED_CHUNK`、`DEFAULT_ROUND_SENTENCE_LIMIT`、`DEFAULT_BATCH`、`MAX_AUTO_WORDS`、`roundSentenceLimit`、`isHeadingOnly`、`autoPickRange`、`buildAutoVocabPrompt`、`extractAutoVocabTable`、`pickNextQueueEntry`、`parseAdvanceBlocks`、`saveModeOfLine`、`tallySaveModes`、`isDeferredArticle`、`splitDeferredArticles`、`cleanupNonBodyVocab`）。
+- `pipeline.test.mjs`：`node --test` 单测（15 项）。
+- `cleanup-nonbody-vocab.ts`：非正文历史污染清理（dry-run / `--apply`，先备份 SQLite+词库再 delta 写库）。
 - `lib.ts`：加载/保存（`saveLibrarySmart` 增量 PATCH `/vocab/delta`，失败回退整库 PUT；备份；doc 备份；fetch patch 读离线词典）。
 - `lock.ts`：PID 存活文件锁。
 - `stage-jobs.ts` → `buildJobsRound`（lite 只保留 auto_vocab/translate/language，合并 lookup 进 7 列表格；48 句块；120 句上限；headingOnly）。

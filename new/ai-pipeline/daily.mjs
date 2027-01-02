@@ -13,7 +13,7 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSy
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_BATCH, parseAdvanceBlocks, saveModeOfLine } from './pure.mjs';
+import { DEFAULT_BATCH, isDeferredArticle, parseAdvanceBlocks, saveModeOfLine } from './pure.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
@@ -126,9 +126,9 @@ function listArticles() {
 }
 
 // P5：非正文（脚注/索引/年表/表格/附录等）后置到最后；正文按句数从短到长（小篇先做）。
+// 规则统一放 pure.mjs，dict 阶段共用，避免顺序错位导致非正文先入生词本。
 // 目录标题里没有关键词的纯数字/§ 小节不受影响。
-const DEFERRED_RE = /(footnotes?|chronological table|time charts?|^index\b|\bindex of\b|appendix|bibliograph\w*|glossary|transcriber'?s? note|脚注|索引|附录|年表|图表|版权|致谢)/i;
-function isDeferred(a) { return DEFERRED_RE.test(String(a.title || '')); }
+const isDeferred = isDeferredArticle;
 function orderArticles(articles) {
   const key = (x) => (Number(x.sentences) > 0 ? Number(x.sentences) : Number.MAX_SAFE_INTEGER);
   const cmp = (x, y) => key(x) - key(y) || x.index - y.index;
